@@ -21,11 +21,29 @@ public final class ScoreService {
         entries.putIfAbsent(player.id(), new Entry(player.id(), player.name(), 0, 0, 0, 0));
     }
 
+    public void seed(List<Entry> existing) {
+        if (existing == null) return;
+        for (var entry : existing) {
+            entries.put(entry.playerId(), new Entry(entry.playerId(), entry.playerName(),
+                    entry.score(), entry.correctCount(), entry.answeredCount(), 0));
+        }
+    }
+
     public void record(String playerId, boolean correct, int points) {
+        recordScore(playerId, correct, correct ? points : 0);
+    }
+
+    public void recordBuzzer(String playerId, boolean correct, int points) {
+        int award = correct ? Math.addExact(points, BuzzerService.CORRECT_ANSWER_BONUS)
+                : -BuzzerService.WRONG_ANSWER_PENALTY;
+        recordScore(playerId, correct, award);
+    }
+
+    private void recordScore(String playerId, boolean correct, int change) {
         var old = entries.get(playerId);
         if (old == null) throw new QuizException("INVALID_PLAYER", "Player is not in this quiz");
         entries.put(playerId, new Entry(old.playerId(), old.playerName(),
-                Math.addExact(old.score(), correct ? points : 0),
+                Math.addExact(old.score(), change),
                 old.correctCount() + (correct ? 1 : 0), old.answeredCount() + 1, 0));
     }
 
@@ -33,11 +51,11 @@ public final class ScoreService {
         var sorted = entries.values().stream().sorted(Comparator.comparingInt(Entry::score).reversed()
                 .thenComparing(Entry::playerName).thenComparing(Entry::playerId)).toList();
         var result = new ArrayList<Entry>();
-        int previousScore = -1;
+        int previousScore = 0;
         int rank = 0;
         for (int i = 0; i < sorted.size(); i++) {
             var entry = sorted.get(i);
-            if (entry.score() != previousScore) rank = i + 1;
+            if (i == 0 || entry.score() != previousScore) rank = i + 1;
             previousScore = entry.score();
             result.add(new Entry(entry.playerId(), entry.playerName(), entry.score(),
                     entry.correctCount(), entry.answeredCount(), rank));

@@ -7,7 +7,7 @@ import java.util.List;
 public record ResultSnapshot(long sessionId, String roomCode, String quizId,
                              Instant startedAt, Instant endedAt, List<ScoreService.Entry> entries) {
     public ResultSnapshot {
-        if (sessionId <= 0 || roomCode == null || roomCode.isBlank() || quizId == null || quizId.isBlank()
+        if (sessionId <= 0 || roomCode == null || roomCode.isBlank() || (quizId != null && quizId.isBlank())
                 || startedAt == null || endedAt == null || endedAt.isBefore(startedAt)) {
             throw new IllegalArgumentException("Invalid completed session");
         }
