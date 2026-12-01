@@ -210,11 +210,11 @@ Defined in [sql/schema.sql](sql/schema.sql) (see [sql/README.md](sql/README.md) 
 
 ## Team Contributions
 
-- **Member 1:** Java NIO TCP Server, Framing, Selector Loop & Room Registry
-- **Member 2:** Async TCP Client, Player Shell UI & Live Polling System
-- **Member 3:** Multiplayer Quiz Engine, Fastest-Finger Buzzer, Concurrency & Leaderboard
-- **Member 4:** UDP LAN Discovery, Presence Heartbeats, Multicast Announcements & Network Inspector
-- **Member 5:** TLS 1.3 Secure Host Control, PBKDF2 Authentication, MySQL/JDBC Persistence & Host Console Integration
+- **Member 1:** Java NIO TCP Server, Framing, Selector Loop, Room Registry & Server Telemetry Bus (`NetworkEventBus`)
+- **Member 2:** Shared JSON-Lines Protocol & CI, Async TCP Client, Student Player Shell UI, Live Polling, Teacher Host Console UI, Question Bank CRUD, Room Moderation & Announcements, Full-Stack Integration Testing & Launcher
+- **Member 3:** Multithreaded Quiz Engine, Fastest-Finger Buzzer (`AtomicReference` CAS), Round Scheduler, Transactional Result Persistence & Quiz/Leaderboard UI
+- **Member 4:** UDP LAN Discovery, Presence Heartbeats, IP Multicast Announcements & Read-Only Network Inspector
+- **Member 5:** JSSE TLS 1.3 Secure Host Server, PBKDF2 Authentication, Login Rate Limiting, MySQL Schema & Host Command Coordinator
 
 ## Git Workflow
 
