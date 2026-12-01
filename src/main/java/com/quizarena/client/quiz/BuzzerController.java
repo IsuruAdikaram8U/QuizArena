@@ -1,6 +1,7 @@
 package com.quizarena.client.quiz;
 
 import com.quizarena.protocol.ProtocolMessage;
+import com.quizarena.quiz.BuzzerService;
 import javafx.animation.KeyFrame;
 import javafx.animation.Timeline;
 import javafx.application.Platform;
@@ -11,17 +12,18 @@ import javafx.util.Duration;
 
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import static com.quizarena.protocol.MessageTypes.PRESS_BUZZER;
 
 public final class BuzzerController implements AutoCloseable {
     @FXML private Button buzz;
-    @FXML private Label status;
+    @FXML private Label buzzerStatus;
     private QuizClientPort client;
     private String roomCode;
     private String roundId;
     private String questionId;
-    private long deadline;
+    private long deadlineNanos;
     private boolean open;
     private boolean connected;
     private Timeline timer;
@@ -40,16 +42,20 @@ public final class BuzzerController implements AutoCloseable {
     void open(Map<String, Object> payload) {
         questionId = (String) payload.get("questionId");
         roundId = (String) payload.get("roundId");
-        deadline = ((Number) payload.get("deadlineEpochMs")).longValue();
+        long remainingMs = payload.get("remainingMs") instanceof Number remaining
+                ? remaining.longValue()
+                : ((Number) payload.get("deadlineEpochMs")).longValue() - System.currentTimeMillis();
+        deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, remainingMs));
         open = true;
-        status.setText("Buzzer is open. First valid request accepted by the server wins.");
+        buzzerStatus.setText("Buzz first to win the chance to answer. Correct: question points + "
+                + BuzzerService.CORRECT_ANSWER_BONUS + ". Wrong: −" + BuzzerService.WRONG_ANSWER_PENALTY + " points.");
         timer.play();
         refresh();
     }
 
     void stop(String message) {
         open = false;
-        status.setText(message);
+        buzzerStatus.setText(message);
         timer.stop();
         refresh();
     }
@@ -61,11 +67,11 @@ public final class BuzzerController implements AutoCloseable {
     }
 
     @FXML private void press() {
-        if (!connected || !open || System.currentTimeMillis() >= deadline) return;
+        if (!connected || !open || System.nanoTime() >= deadlineNanos) return;
         open = false;
         String requestRound = roundId;
         refresh();
-        status.setText("Buzzer request sent…");
+        buzzerStatus.setText("Buzzer request sent…");
         try {
             client.request(new ProtocolMessage(PRESS_BUZZER, UUID.randomUUID().toString(), roomCode,
                     null, null, Map.of("questionId", questionId, "roundId", roundId)))
@@ -78,6 +84,6 @@ public final class BuzzerController implements AutoCloseable {
         } catch (RuntimeException failure) { stop("Buzzer delivery could not be confirmed."); }
     }
 
-    private void refresh() { buzz.setDisable(!connected || !open || System.currentTimeMillis() >= deadline); }
+    private void refresh() { buzz.setDisable(!connected || !open || System.nanoTime() >= deadlineNanos); }
     @Override public void close() { setConnected(false); timer.stop(); }
 }

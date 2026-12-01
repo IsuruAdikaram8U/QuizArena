@@ -7,7 +7,7 @@
     <HBox alignment="CENTER_LEFT" spacing="16">
         <VBox spacing="7" HBox.hgrow="ALWAYS">
             <Label text="Player lobby" styleClass="page-title"/>
-            <Label text="Waiting for the host" styleClass="muted"/>
+            <Label text="The next question or poll opens here automatically." wrapText="true" styleClass="muted"/>
         </VBox>
         <Button fx:id="leaveButton" text="Leave room" onAction="#leave" styleClass="quiet-button"/>
     </HBox>

@@ -1,7 +1,11 @@
 package com.quizarena.client.player;
 
+import com.quizarena.client.UiTransitions;
 import com.quizarena.client.network.TcpQuizClient;
 import com.quizarena.protocol.ProtocolMessage;
+import javafx.animation.KeyFrame;
+import javafx.animation.PauseTransition;
+import javafx.animation.Timeline;
 import javafx.application.Platform;
 import javafx.css.PseudoClass;
 import javafx.fxml.FXML;
@@ -12,6 +16,7 @@ import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.StackPane;
+import javafx.util.Duration;
 
 import java.io.IOException;
 import java.net.ConnectException;
@@ -36,13 +41,14 @@ import static com.quizarena.protocol.MessageTypes.*;
 public final class PlayerSessionController implements AutoCloseable {
     private static final System.Logger LOG = System.getLogger(PlayerSessionController.class.getName());
     private static final int JOIN_EVENT_LIMIT = 256;
-    private static final Set<String> ROOM_EVENTS = Set.of(LOBBY_UPDATED, POLL_STARTED, POLL_RESULTS, POLL_CLOSED, ROOM_CLOSED);
+    private static final Set<String> ROOM_EVENTS = Set.of(
+            LOBBY_UPDATED, POLL_STARTED, POLL_RESULTS, POLL_CLOSED, ROOM_CLOSED, REJOIN_APPROVED, REJOIN_DENIED);
     private static final String CONNECTION_LOST_MESSAGE = "Connection to the server was lost. Connect again to rejoin.";
     private static final PseudoClass ONLINE = PseudoClass.getPseudoClass("online");
     private static final PseudoClass BUSY = PseudoClass.getPseudoClass("busy");
     private static final PseudoClass ERROR = PseudoClass.getPseudoClass("error");
 
-    private enum State { DISCONNECTED, CONNECTING, CONNECTED, JOINING, JOINED, LEAVING, LOST }
+    private enum State { DISCONNECTED, CONNECTING, CONNECTED, JOINING, WAITING_APPROVAL, JOINED, LEAVING, LOST }
     private enum QuizInput { PREPARING, READY, UNAVAILABLE }
 
     /** Identity assigned by the server after JOIN_ROOM succeeds. */
@@ -67,11 +73,15 @@ public final class PlayerSessionController implements AutoCloseable {
     @FXML private PollController pollViewController;
 
     private final Queue<ProtocolMessage> joiningEvents = new ArrayDeque<>();
+    private final Timeline keepAlive = new Timeline(new KeyFrame(Duration.seconds(60), event -> sendKeepAlive()));
+    private final PauseTransition announcementTimer = new PauseTransition(Duration.seconds(6));
     private PlayerTransport transport;
     // Member 4: advisory UDP heartbeat and multicast announcements; disabled unless bound to a real client.
     private LanPresence lanPresence = LanPresence.disabled();
     private String serverHost;
     private State state = State.DISCONNECTED;
+    private String pendingRoomCode;
+    private String pendingPlayerName;
     private JoinedRoom joined;
     private JoinedQuizView quiz;
     private QuizInput quizInput = QuizInput.PREPARING;
@@ -98,6 +108,9 @@ public final class PlayerSessionController implements AutoCloseable {
         pollViewController.bind(this::vote, this::backToLobby);
         changeState(State.DISCONNECTED);
         show(connectionView);
+        announcementTimer.setOnFinished(event -> dismissAnnouncement());
+        keepAlive.setCycleCount(Timeline.INDEFINITE);
+        keepAlive.play();
         // Member 3's input handlers generate UUIDs on click. Initialize the random source off JavaFX first.
         onFx(CompletableFuture.runAsync(UUID::randomUUID), (ignored, failure) -> {
             if (!closed) {
@@ -164,6 +177,14 @@ public final class PlayerSessionController implements AutoCloseable {
                 return;
             }
             if ("ERROR".equals(reply.status())) {
+                if ("APPROVAL_REQUIRED".equals(reply.errorCode())) {
+                    pendingRoomCode = roomCode.strip().toUpperCase(java.util.Locale.ROOT);
+                    pendingPlayerName = playerName;
+                    joiningEvents.clear();
+                    changeState(State.WAITING_APPROVAL);
+                    joinViewController.show(true, "Rejoin request sent. Waiting for the host to approve…", false);
+                    return;
+                }
                 returnToJoin(serverError(reply), true);
                 return;
             }
@@ -173,27 +194,32 @@ public final class PlayerSessionController implements AutoCloseable {
             }
 
             String assignedRoom = reply.roomCode() == null || reply.roomCode().isBlank() ? roomCode : reply.roomCode();
-            joined = new JoinedRoom(assignedRoom, playerId, playerName);
-            lanPresence.start(serverHost, assignedRoom, playerId, text -> Platform.runLater(() -> {
-                if (generation == roomGeneration && joined != null) {
-                    announcementBanner.setText(text);
-                    setVisible(announcementBanner, true);
-                }
-            }));
-            joinViewController.show(false, "", false);
-            lobbyViewController.showRoom(assignedRoom, playerName);
-            try {
-                quiz = new JoinedQuizView(transport, joined);
-            } catch (IOException failureToLoad) {
-                LOG.log(System.Logger.Level.WARNING, "Could not load the joined quiz view", failureToLoad);
-                lobbyViewController.message("The quiz screen could not be loaded.", true);
-            }
-            changeState(State.JOINED);
-            show(lobbyView);
-            while (generation == roomGeneration && !joiningEvents.isEmpty()) {
-                receive(generation, joiningEvents.remove());
-            }
+            enterJoinedRoom(generation, assignedRoom, playerId, playerName);
         });
+    }
+
+    private void enterJoinedRoom(long generation, String assignedRoom, String playerId, String playerName) {
+        pendingRoomCode = null;
+        pendingPlayerName = null;
+        joined = new JoinedRoom(assignedRoom, playerId, playerName);
+        lanPresence.start(serverHost, assignedRoom, playerId, text -> Platform.runLater(() -> {
+            if (generation == roomGeneration && joined != null) {
+                showAnnouncement(text);
+            }
+        }));
+        joinViewController.show(false, "", false);
+        lobbyViewController.showRoom(assignedRoom, playerName);
+        try {
+            quiz = new JoinedQuizView(transport, joined);
+        } catch (IOException failureToLoad) {
+            LOG.log(System.Logger.Level.WARNING, "Could not load the joined quiz view", failureToLoad);
+            lobbyViewController.message("The quiz screen could not be loaded.", true);
+        }
+        changeState(State.JOINED);
+        show(lobbyView);
+        while (generation == roomGeneration && !joiningEvents.isEmpty()) {
+            receive(generation, joiningEvents.remove());
+        }
     }
 
     private void receive(long generation, ProtocolMessage event) {
@@ -208,6 +234,30 @@ public final class PlayerSessionController implements AutoCloseable {
             }
             return;
         }
+        if (state == State.WAITING_APPROVAL) {
+            if (pendingRoomCode != null && !pendingRoomCode.equals(event.roomCode())) {
+                return;
+            }
+            switch (event.type()) {
+                case REJOIN_APPROVED -> {
+                    if (event.payload().get("playerId") instanceof String playerId && !playerId.isBlank()) {
+                        String name = event.payload().get("playerName") instanceof String n && !n.isBlank()
+                                ? n : Objects.requireNonNullElse(pendingPlayerName, "Player");
+                        String assignedRoom = event.roomCode() == null || event.roomCode().isBlank()
+                                ? pendingRoomCode : event.roomCode();
+                        enterJoinedRoom(generation, assignedRoom, playerId, name);
+                    }
+                }
+                case REJOIN_DENIED -> {
+                    String msg = event.payload().get("message") instanceof String text && !text.isBlank()
+                            ? text : "The host denied your request to rejoin.";
+                    returnToJoin(msg, true);
+                }
+                case ROOM_CLOSED -> returnToJoin("The host closed the room.", true);
+                default -> { }
+            }
+            return;
+        }
         if (joined == null || !joined.roomCode().equals(event.roomCode())) {
             return;
         }
@@ -217,9 +267,7 @@ public final class PlayerSessionController implements AutoCloseable {
             case POLL_STARTED -> {
                 if (pollViewController.start(event.payload())) {
                     lobbyViewController.showPoll(true, false);
-                    if (!showingQuiz()) {
-                        openPoll();
-                    }
+                    openPoll();
                 }
             }
             case POLL_RESULTS -> pollViewController.update(event.payload(), false);
@@ -232,7 +280,8 @@ public final class PlayerSessionController implements AutoCloseable {
                 if (quiz != null) {
                     quiz.disconnected();
                 }
-                returnToJoin("The host closed the room.", true);
+                boolean kicked = "KICKED".equals(event.payload().get("reason"));
+                returnToJoin(kicked ? "You were removed from the room by the host." : "The host closed the room.", true);
             }
             default -> receiveQuizEvent(event);
         }
@@ -246,17 +295,14 @@ public final class PlayerSessionController implements AutoCloseable {
             case QUESTION_STARTED, BUZZER_OPENED, QUIZ_FINISHED -> {
                 lobbyViewController.showQuiz(true, quiz.isFinished());
                 openQuiz();
-                if (showingQuiz() && QUESTION_STARTED.equals(event.type())) {
-                    quiz.revealTop();
-                } else if (showingQuiz() && BUZZER_OPENED.equals(event.type())) {
-                    quiz.revealBuzzer();
-                }
+                if (showingQuiz()) quiz.revealTop();
             }
             case BUZZER_WINNER -> {
                 if (showingQuiz() && joined.playerId().equals(event.payload().get("playerId"))) {
                     quiz.revealTop();
                 }
             }
+            case QUESTION_ENDED -> dismissAnnouncement();
             default -> { }
         }
     }
@@ -341,6 +387,7 @@ public final class PlayerSessionController implements AutoCloseable {
                 playerShell.setCenter(quiz.view());
                 setVisible(quizLobbyButton, true);
                 setVisible(playerWordmark, false);
+                UiTransitions.enter(quiz.view());
             }
             updateQuizInput();
             if (quiz.isFinished()) {
@@ -406,6 +453,7 @@ public final class PlayerSessionController implements AutoCloseable {
         unsubscribe(roomSubscription);
         roomSubscription = null;
         lanPresence.stop();
+        announcementTimer.stop();
         setVisible(announcementBanner, false);
         if (quiz != null) {
             if (showingQuiz()) {
@@ -415,6 +463,8 @@ public final class PlayerSessionController implements AutoCloseable {
             quiz = null;
         }
         joined = null;
+        pendingRoomCode = null;
+        pendingPlayerName = null;
         joiningEvents.clear();
         lobbyViewController.reset();
         pollViewController.clear();
@@ -427,11 +477,13 @@ public final class PlayerSessionController implements AutoCloseable {
             case CONNECTING -> "Connecting";
             case CONNECTED, JOINED -> "Connected";
             case JOINING -> "Joining room";
+            case WAITING_APPROVAL -> "Waiting for approval";
             case LEAVING -> "Leaving room";
             case LOST -> "Connection lost";
         });
         connectionStatus.pseudoClassStateChanged(ONLINE, next == State.CONNECTED || next == State.JOINED);
-        connectionStatus.pseudoClassStateChanged(BUSY, next == State.CONNECTING || next == State.JOINING || next == State.LEAVING);
+        connectionStatus.pseudoClassStateChanged(BUSY, next == State.CONNECTING || next == State.JOINING
+                || next == State.WAITING_APPROVAL || next == State.LEAVING);
         connectionStatus.pseudoClassStateChanged(ERROR, next == State.LOST);
         boolean active = next != State.DISCONNECTED && next != State.LOST;
         disconnectButton.setManaged(active);
@@ -453,6 +505,7 @@ public final class PlayerSessionController implements AutoCloseable {
             setVisible(view, view == page);
         }
         playerViewport.setVvalue(0);
+        UiTransitions.enter(page);
     }
 
     private boolean showingQuiz() {
@@ -527,12 +580,39 @@ public final class PlayerSessionController implements AutoCloseable {
         }
     }
 
+    private void showAnnouncement(String text) {
+        announcementTimer.stop();
+        announcementBanner.setText(text);
+        setVisible(announcementBanner, true);
+        UiTransitions.fadeIn(announcementBanner);
+        announcementTimer.playFromStart();
+    }
+
+    private void dismissAnnouncement() {
+        announcementTimer.stop();
+        if (!announcementBanner.isVisible()) {
+            return;
+        }
+        UiTransitions.fadeOut(announcementBanner, () -> setVisible(announcementBanner, false));
+    }
+
+    private void sendKeepAlive() {
+        if (closed || transport == null || !transport.isConnected()) {
+            return;
+        }
+        if (state == State.CONNECTED || state == State.WAITING_APPROVAL || state == State.JOINED) {
+            request(PING, null, Map.of()).exceptionally(ignored -> null);
+        }
+    }
+
     @Override
     public void close() {
         if (closed) {
             return;
         }
         closed = true;
+        announcementTimer.stop();
+        keepAlive.stop();
         connectionGeneration++;
         unsubscribe(lossSubscription);
         lossSubscription = null;

@@ -3,20 +3,22 @@
 <?import javafx.scene.layout.*?>
 
 <VBox xmlns:fx="http://javafx.com/fxml/1" fx:controller="com.quizarena.client.player.PollController"
-      maxWidth="820" spacing="22">
+      maxWidth="740" spacing="16">
     <HBox alignment="CENTER_LEFT" spacing="12">
         <Button fx:id="backToLobbyButton" text="Back to lobby" onAction="#back" styleClass="quiet-button"/>
-        <Region HBox.hgrow="ALWAYS"/>
-        <Label fx:id="pollPhase" text="Voting open" styleClass="poll-phase"/>
     </HBox>
-    <VBox spacing="20" styleClass="player-card">
-        <VBox spacing="8">
+    <VBox spacing="18" styleClass="player-card, player-poll-card">
+        <VBox spacing="10">
+            <HBox alignment="CENTER_LEFT" spacing="12">
+                <Label fx:id="pollPhase" text="Voting open" styleClass="poll-phase"/>
+                <Region HBox.hgrow="ALWAYS"/>
+                <Label fx:id="pollTotal" styleClass="muted"/>
+            </HBox>
             <Label fx:id="pollQuestion" wrapText="true" styleClass="poll-question"/>
-            <Label fx:id="pollTotal" styleClass="muted"/>
         </VBox>
         <VBox fx:id="pollOptions" spacing="10"/>
-        <HBox alignment="CENTER_LEFT" spacing="14">
-            <Button fx:id="submitVoteButton" text="Submit vote" onAction="#submit" styleClass="primary-button"
+        <HBox alignment="CENTER_LEFT" spacing="14" styleClass="poll-actions">
+            <Button fx:id="submitVoteButton" text="Submit vote" onAction="#submit" styleClass="primary-button, poll-submit"
                     disable="true"/>
             <Label fx:id="voteMessage" wrapText="true" styleClass="feedback" HBox.hgrow="ALWAYS"/>
         </HBox>

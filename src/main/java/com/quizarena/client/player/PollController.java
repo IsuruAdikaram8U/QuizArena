@@ -1,15 +1,13 @@
 package com.quizarena.client.player;
 
+import com.quizarena.client.poll.PollResultRow;
 import javafx.css.PseudoClass;
 import javafx.fxml.FXML;
-import javafx.geometry.Pos;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
-import javafx.scene.control.ProgressBar;
 import javafx.scene.control.RadioButton;
 import javafx.scene.control.ToggleGroup;
-import javafx.scene.layout.HBox;
-import javafx.scene.layout.Priority;
+import javafx.scene.input.MouseButton;
 import javafx.scene.layout.VBox;
 
 import java.util.HashMap;
@@ -138,37 +136,26 @@ public final class PollController {
 
     private void addOption(String id, String text) {
         var option = new RadioButton(text);
-        option.setMaxWidth(Double.MAX_VALUE);
-        option.setWrapText(true);
         option.setToggleGroup(selections);
         option.setUserData(id);
-        HBox.setHgrow(option, Priority.ALWAYS);
 
-        var count = new Label();
-        count.getStyleClass().add("option-count");
-        count.setMinWidth(Label.USE_PREF_SIZE);
-        var title = new HBox(12, option, count);
-        title.setAlignment(Pos.CENTER_LEFT);
-
-        var meter = new ProgressBar(0);
-        meter.setMaxWidth(Double.MAX_VALUE);
-        meter.getStyleClass().add("result-meter");
-        meter.setAccessibleText("Share of votes for " + text);
-        var row = new VBox(9, title, meter);
-        row.getStyleClass().add("poll-option");
+        var row = new PollResultRow(id, option);
+        row.getStyleClass().add("poll-choice");
+        row.setOnMouseClicked(event -> {
+            if (!option.isDisabled() && event.getButton() == MouseButton.PRIMARY) {
+                option.setSelected(true);
+                option.requestFocus();
+            }
+        });
         option.selectedProperty().addListener((observable, previous, selected) -> row.pseudoClassStateChanged(CHOSEN, selected));
         pollOptions.getChildren().add(row);
-        rows.put(id, new OptionRow(option, count, meter));
+        rows.put(id, new OptionRow(option, row));
     }
 
     private void renderCounts(Map<String, Integer> counts) {
         long total = counts.values().stream().mapToLong(Integer::longValue).sum();
-        pollTotal.setText(total + (total == 1 ? " vote counted" : " votes counted"));
-        rows.forEach((id, row) -> {
-            int count = counts.get(id);
-            row.count().setText(count + (count == 1 ? " vote" : " votes"));
-            row.meter().setProgress(total == 0 ? 0 : (double) count / total);
-        });
+        pollTotal.setText(PollResultRow.voteCount(total) + " counted");
+        rows.forEach((id, row) -> row.result().update(counts.get(id), total));
     }
 
     private static Map<String, Integer> readCounts(Map<String, Object> payload, Set<String> optionIds) {
@@ -194,5 +181,5 @@ public final class PollController {
 
     @FXML private void back() { back.run(); }
 
-    private record OptionRow(RadioButton choice, Label count, ProgressBar meter) {}
+    private record OptionRow(RadioButton choice, PollResultRow result) {}
 }

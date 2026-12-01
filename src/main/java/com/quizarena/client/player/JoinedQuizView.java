@@ -45,11 +45,23 @@ final class JoinedQuizView implements AutoCloseable {
     boolean isFinished() { return finished; }
 
     boolean receive(ProtocolMessage event) {
-        if (closed || (finished && !ROOM_CLOSED.equals(event.type())) || !adapter.publish(event)) {
+        if (closed) {
+            return false;
+        }
+        boolean startsNewRound = QUESTION_STARTED.equals(event.type()) || BUZZER_OPENED.equals(event.type());
+        if (finished && !ROOM_CLOSED.equals(event.type()) && !startsNewRound) {
+            return false;
+        }
+        if (!adapter.publish(event)) {
             return false;
         }
         switch (event.type()) {
-            case QUESTION_STARTED, BUZZER_OPENED -> available = true;
+            case QUESTION_STARTED, BUZZER_OPENED -> {
+                available = true;
+                finished = false;
+                question.setVisible(true);
+                question.setManaged(true);
+            }
             case QUIZ_FINISHED -> {
                 available = true;
                 finished = true;
@@ -69,26 +81,9 @@ final class JoinedQuizView implements AutoCloseable {
     }
 
     void revealTop() {
-        scrollAfterEvent(() -> scroll.setVvalue(scroll.getVmin()));
-    }
-
-    void revealBuzzer() {
-        // The controller and layout need to apply the new round before its card can be positioned.
-        scrollAfterEvent(() -> {
-            Parent shell = view.getScene().getRoot();
-            shell.applyCss();
-            shell.layout();
-            var content = scroll.getContent().getLayoutBounds();
-            double scrollable = content.getHeight() - scroll.getViewportBounds().getHeight();
-            double offset = buzzer.getBoundsInParent().getMinY() - content.getMinY() - 8;
-            scroll.setVvalue(scrollable > 0 ? Math.clamp(offset / scrollable, 0, 1) : 0);
-        });
-    }
-
-    private void scrollAfterEvent(Runnable scrollAction) {
         Platform.runLater(() -> {
             if (!closed && view.getScene() != null) {
-                scrollAction.run();
+                scroll.setVvalue(scroll.getVmin());
             }
         });
     }
