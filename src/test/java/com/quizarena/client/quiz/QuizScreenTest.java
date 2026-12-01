@@ -28,7 +28,11 @@ import static org.junit.jupiter.api.Assertions.*;
 class QuizScreenTest {
     @BeforeAll static void startToolkit() throws Exception {
         var ready = new CountDownLatch(1);
-        Platform.startup(() -> { Platform.setImplicitExit(false); ready.countDown(); });
+        try {
+            Platform.startup(() -> { Platform.setImplicitExit(false); ready.countDown(); });
+        } catch (IllegalStateException alreadyStarted) {
+            ready.countDown();
+        }
         assertTrue(ready.await(10, TimeUnit.SECONDS));
     }
 
