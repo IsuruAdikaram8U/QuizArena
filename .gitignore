@@ -34,3 +34,8 @@ docs/
 scripts/run-member3-preview.ps1
 .claude/
 cp.txt
+
+# Local reports and exported documents
+*.docx
+~$*.docx
+*.pdf
