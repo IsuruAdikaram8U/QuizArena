@@ -44,13 +44,32 @@ including TCP, Java NIO, multithreading, UDP, multicast and TLS.
 - IntelliJ IDEA or another Java IDE
 - MySQL Server (required when DB features are integrated)
 
-## Run the JavaFX Client
+## Start a local game on Windows
 
-```bash
-mvn clean javafx:run
+From the project root, use the host starter to run the backend and open the
+teacher's Host Console. Run it once with `-ConfigureDatabase` to save the
+MySQL login for your Windows account. Subsequent starts reuse that login.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\Start-QuizArena.ps1
 ```
 
-## Run the Server
+For a new database and host account, append `-InitializeDatabase`. Append
+`-Inspector` to also open the Network Inspector. See the
+[Windows host demo guide](docs/HOST-DEMO.md) for setup and LAN testing.
+
+## Run a player client
+
+```bash
+mvn javafx:run
+```
+
+Run the player command in a separate terminal for each student you want to
+simulate on the same laptop. The Player app connects to an existing server.
+To control a separately started server, open the dedicated teacher console
+with `mvn javafx:run "-Djavafx.args=--host-console"`.
+
+## Run a standalone server
 
 Run `com.quizarena.server.ServerMain` from IntelliJ (or `mvn compile exec:java -Dexec.mainClass=com.quizarena.server.ServerMain`).
 
