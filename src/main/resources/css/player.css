@@ -53,6 +53,7 @@
     -fx-background-radius: 16;
     -fx-border-color: #31415d;
     -fx-border-radius: 16;
+    -fx-effect: dropshadow(gaussian, rgba(5, 10, 22, 0.36), 20, 0.12, 0, 6);
 }
 
 .text-field {
@@ -142,24 +143,85 @@
 .separator .line { -fx-border-color: #31415d transparent transparent transparent; }
 
 .poll-option {
-    -fx-background-color: #152135;
-    -fx-border-color: #34455f;
-    -fx-background-radius: 9;
-    -fx-border-radius: 9;
-    -fx-padding: 11 13;
+    -fx-background-color: #132236;
+    -fx-border-color: #304660;
+    -fx-background-radius: 12;
+    -fx-border-radius: 12;
+    -fx-padding: 12 14;
 }
 
-.poll-option:chosen { -fx-border-color: #a887fd; -fx-background-color: #242447; }
-.poll-option .radio-button { -fx-text-fill: #f3f5ff; -fx-padding: 3 0; }
+.player-poll-card {
+    -fx-padding: 23;
+    -fx-border-color: #38526a;
+    -fx-background-color: #192a40;
+}
+.poll-choice { -fx-cursor: hand; }
+.poll-choice:hover { -fx-border-color: #60819d; }
+.poll-option:chosen { -fx-border-color: #aa92f3; -fx-background-color: #292744; }
+.poll-option .radio-button { -fx-text-fill: #f3f5ff; -fx-font-weight: bold; -fx-padding: 3 0; -fx-graphic-text-gap: 11; }
 .poll-option .radio-button:disabled { -fx-opacity: 0.86; }
-.poll-option .radio { -fx-background-color: #101827; -fx-border-color: #7080a0; -fx-border-radius: 50%; }
-.poll-option .radio-button:focused .radio { -fx-border-color: #d3bbff; }
-.poll-option .radio-button:selected .dot { -fx-background-color: #c19fff; }
-.option-count { -fx-text-fill: #d4c3ff; -fx-font-weight: bold; -fx-font-size: 13px; }
+.poll-option .radio {
+    -fx-background-color: #101827;
+    -fx-background-insets: 0;
+    -fx-background-radius: 999;
+    -fx-border-color: #7a8fb0;
+    -fx-border-width: 2;
+    -fx-border-insets: 0;
+    -fx-border-radius: 999;
+    -fx-padding: 4;
+    -fx-min-width: 20;
+    -fx-pref-width: 20;
+    -fx-max-width: 20;
+    -fx-min-height: 20;
+    -fx-pref-height: 20;
+    -fx-max-height: 20;
+}
+.poll-option .radio-button:focused .radio, .poll-option .radio-button:selected .radio { -fx-border-color: #c19fff; }
+.poll-option .radio-button .dot {
+    -fx-background-color: transparent;
+    -fx-background-insets: 0;
+    -fx-background-radius: 999;
+    -fx-padding: 0;
+    -fx-min-width: 8;
+    -fx-pref-width: 8;
+    -fx-max-width: 8;
+    -fx-min-height: 8;
+    -fx-pref-height: 8;
+    -fx-max-height: 8;
+}
+.poll-option .radio-button:selected .dot {
+    -fx-background-color: #d6c2ff;
+    -fx-background-insets: 0;
+    -fx-background-radius: 999;
+}
+.option-count { -fx-text-fill: #b4c3dc; -fx-font-size: 13px; }
+.option-share {
+    -fx-background-color: #23374e;
+    -fx-background-radius: 7;
+    -fx-text-fill: #dfeefa;
+    -fx-font-weight: bold;
+    -fx-font-size: 13px;
+    -fx-min-width: 46;
+    -fx-alignment: center;
+    -fx-padding: 4 6;
+}
+.poll-actions {
+    -fx-border-color: #344963 transparent transparent transparent;
+    -fx-padding: 13 0 0;
+}
+.poll-submit { -fx-min-width: 125; }
 
 .result-meter { -fx-min-height: 8; -fx-pref-height: 8; -fx-max-height: 8; }
-.result-meter > .track { -fx-background-color: #2c3a54; -fx-background-radius: 4; }
-.result-meter > .bar { -fx-background-color: #a880ff; -fx-background-insets: 0; -fx-background-radius: 4; -fx-padding: 4; }
+.result-meter > .track { -fx-background-color: #263b53; -fx-background-radius: 4; }
+.result-meter > .bar {
+    -fx-background-color: linear-gradient(to right, #50b8d1, #70e2bb);
+    -fx-background-insets: 0;
+    -fx-background-radius: 4;
+    -fx-padding: 4 0;
+}
+.poll-option:chosen .result-meter > .bar {
+    -fx-background-color: linear-gradient(to right, #9781ed, #c3aafa);
+}
 
 .player-shell .scroll-bar { -fx-background-color: #131d2f; -fx-background-insets: 0; }
 .player-shell .scroll-bar:vertical { -fx-pref-width: 13; }

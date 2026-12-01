@@ -1,16 +1,138 @@
-.quiz-screen { -fx-background-color: #101827; -fx-font-family: "Segoe UI"; -fx-font-size: 15px; }
-.quiz-header { -fx-padding: 24 32; }
-.quiz-title { -fx-font-size: 30px; -fx-font-weight: bold; -fx-text-fill: white; }
-.quiz-scroll, .quiz-scroll > .viewport { -fx-background-color: #101827; }
-.quiz-content { -fx-padding: 8 32 32 32; }
-.quiz-card { -fx-padding: 24; -fx-background-color: #1e293b; -fx-background-radius: 12; }
-.question-text { -fx-font-size: 23px; -fx-font-weight: bold; -fx-text-fill: white; }
+.quiz-screen { -fx-background-color: #10192a; -fx-font-family: "Segoe UI"; -fx-font-size: 15px; }
+.quiz-header { -fx-padding: 14 24; -fx-border-color: transparent transparent #2b3a52 transparent; }
+.quiz-title { -fx-font-size: 23px; -fx-font-weight: bold; -fx-text-fill: #f7f9ff; }
+.quiz-scroll, .quiz-scroll > .viewport { -fx-background-color: transparent; }
+.quiz-content { -fx-padding: 16 24 26; }
+.quiz-card {
+    -fx-padding: 18 20;
+    -fx-background-color: #19263a;
+    -fx-border-color: #30435e;
+    -fx-background-radius: 16;
+    -fx-border-radius: 16;
+    -fx-effect: dropshadow(gaussian, rgba(5, 10, 22, 0.36), 20, 0.12, 0, 6);
+}
+.question-text { -fx-font-size: 24px; -fx-font-weight: bold; -fx-text-fill: #f7f9ff; }
 .section-title { -fx-font-size: 20px; -fx-font-weight: bold; -fx-text-fill: white; }
-.muted { -fx-text-fill: #cbd5e1; }
-.countdown { -fx-text-fill: #6ee7b7; -fx-font-weight: bold; }
-.radio-button { -fx-text-fill: #f1f5f9; -fx-padding: 6 0; }
-.radio-button:disabled { -fx-opacity: 0.65; }
-.primary-button { -fx-background-color: #7c3aed; -fx-text-fill: white; -fx-padding: 12 24; -fx-background-radius: 8; }
-.buzzer-button { -fx-background-color: #be123c; -fx-text-fill: white; -fx-font-size: 23px; -fx-font-weight: bold; -fx-padding: 16 48; -fx-background-radius: 10; }
+.muted { -fx-text-fill: #bac8dc; }
+.countdown, .round-state {
+    -fx-background-color: #21384a;
+    -fx-background-radius: 20;
+    -fx-padding: 6 12;
+    -fx-text-fill: #a0f0d8;
+    -fx-font-weight: bold;
+}
+.answer-option {
+    -fx-text-fill: #f1f5f9;
+    -fx-padding: 12 15;
+    -fx-background-color: #111d30;
+    -fx-background-radius: 11;
+    -fx-border-radius: 11;
+    -fx-border-color: #33465f;
+    -fx-border-width: 1.5;
+    -fx-graphic-text-gap: 12;
+    -fx-cursor: hand;
+}
+.answer-option:hover { -fx-border-color: #9382d4; -fx-background-color: #17253d; }
+.answer-option:selected { -fx-background-color: #2b234a; -fx-border-color: #b494ff; }
+.answer-option .radio {
+    -fx-background-color: #0f1828;
+    -fx-background-insets: 0;
+    -fx-background-radius: 999;
+    -fx-border-color: #7c92b4;
+    -fx-border-width: 2;
+    -fx-border-insets: 0;
+    -fx-border-radius: 999;
+    -fx-padding: 4;
+    -fx-min-width: 20;
+    -fx-pref-width: 20;
+    -fx-max-width: 20;
+    -fx-min-height: 20;
+    -fx-pref-height: 20;
+    -fx-max-height: 20;
+}
+.answer-option:hover .radio { -fx-border-color: #b494ff; }
+.answer-option:selected .radio {
+    -fx-background-color: #251a46;
+    -fx-border-color: #b494ff;
+}
+.answer-option .dot {
+    -fx-background-color: transparent;
+    -fx-background-insets: 0;
+    -fx-background-radius: 999;
+    -fx-padding: 0;
+    -fx-min-width: 8;
+    -fx-pref-width: 8;
+    -fx-max-width: 8;
+    -fx-min-height: 8;
+    -fx-pref-height: 8;
+    -fx-max-height: 8;
+}
+.answer-option:selected .dot {
+    -fx-background-color: #d7c3ff;
+    -fx-background-insets: 0;
+    -fx-background-radius: 999;
+}
+.answer-option:disabled { -fx-opacity: 0.78; -fx-cursor: default; }
+.answer-option:correct {
+    -fx-background-color: #183635;
+    -fx-border-color: #6fd1ae;
+    -fx-opacity: 1;
+}
+.answer-option:correct .radio { -fx-border-color: #6fd1ae; -fx-background-color: #122a2a; }
+.answer-option:correct:selected .dot { -fx-background-color: #8bf0cc; }
+.answer-option:incorrect {
+    -fx-background-color: #422234;
+    -fx-border-color: #e58a9e;
+    -fx-opacity: 1;
+}
+.answer-option:incorrect .radio { -fx-border-color: #e58a9e; -fx-background-color: #301726; }
+.answer-option:incorrect:selected .dot { -fx-background-color: #ffb0c0; }
+.quiz-card .primary-button {
+    -fx-background-color: #7751df;
+    -fx-text-fill: white;
+    -fx-font-weight: bold;
+    -fx-padding: 10 20;
+    -fx-background-radius: 9;
+    -fx-cursor: hand;
+}
+.quiz-card .primary-button:hover { -fx-background-color: #8863ee; }
+.quiz-card .primary-button:pressed { -fx-background-color: #653fc9; }
+.buzzer-card {
+    -fx-background-color: #35273f;
+    -fx-border-color: #7d4e6d;
+}
+.buzzer-button {
+    -fx-background-color: linear-gradient(to bottom, #ffbac7, #f090a6);
+    -fx-text-fill: #331026;
+    -fx-font-size: 20px;
+    -fx-font-weight: bold;
+    -fx-padding: 12 38;
+    -fx-background-radius: 11;
+    -fx-cursor: hand;
+    -fx-effect: dropshadow(gaussian, rgba(245, 150, 175, 0.38), 16, 0.25, 0, 3);
+}
+.buzzer-button:hover { -fx-background-color: linear-gradient(to bottom, #ffd0d9, #f7a3b5); }
+.buzzer-button:pressed { -fx-background-color: #e37e96; }
+.quiz-card .table-view {
+    -fx-background-color: #111d30;
+    -fx-border-color: #30435e;
+    -fx-border-radius: 8;
+}
+.quiz-card .table-view .column-header, .quiz-card .table-view .filler {
+    -fx-background-color: #253650;
+    -fx-size: 34px;
+}
+.quiz-card .table-view .column-header .label, .quiz-card .table-view .table-cell,
+.quiz-card .table-view .placeholder .label { -fx-text-fill: #e2ebfa; }
+.quiz-card .table-row-cell { -fx-background-color: #142239; -fx-cell-size: 40px; }
+.quiz-card .table-row-cell:odd { -fx-background-color: #1a2b44; }
+.quiz-card .table-row-cell:self { -fx-background-color: #27224d; }
+.quiz-card .table-row-cell:selected { -fx-background-color: #3a3563; }
+.leader-rank-num { -fx-font-weight: bold; -fx-text-fill: #c8d6eb; }
+.leader-rank-1 { -fx-text-fill: #ffd54f; }
+.leader-rank-2 { -fx-text-fill: #dce4f2; }
+.leader-rank-3 { -fx-text-fill: #e69f66; }
+.leaderboard-self-name { -fx-font-weight: bold; -fx-text-fill: #ffffff; }
+.leaderboard-you-badge { -fx-font-weight: bold; -fx-text-fill: #8cf2d5; }
 .button:disabled { -fx-opacity: 0.55; }
 .button:focused, .radio-button:focused { -fx-effect: dropshadow(gaussian, #a78bfa, 5, 0.4, 0, 0); }

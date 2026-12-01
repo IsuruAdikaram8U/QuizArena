@@ -114,4 +114,12 @@ class MessageCodecTest {
                 () -> MessageCodec.decodeJson(oversized)
         );
     }
+
+    @Test
+    void shouldRejectJsonNullLiteral() {
+        assertThrows(
+                IOException.class,
+                () -> MessageCodec.decodeJson("null".getBytes(java.nio.charset.StandardCharsets.UTF_8))
+        );
+    }
 }

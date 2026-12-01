@@ -48,7 +48,7 @@ final class QuizUiScenarios {
                 assertEquals(JOIN_ROOM, join.type());
                 send(peer, ok(join, JOIN_ROOM_RESULT, Map.of("playerId", "assigned-p7")));
                 ui.awaitText("lobbyRoom", ROOM::equals);
-                Button pollLink = fxResult(() -> ui.button("openPollButton"));
+                Label pollPrompt = fxResult(() -> (Label) ui.node("pollQuestion"));
 
                 send(peer, question(QUESTION_STARTED, "q1", "round-1", "TCP quiz question"));
                 awaitQuiz(ui, "TCP quiz question");
@@ -68,6 +68,12 @@ final class QuizUiScenarios {
                 awaitValue(() -> questionStatus(ui).textProperty(), value -> value.startsWith("Answer received"));
                 send(peer, ended("q1", "round-1", "B"));
                 awaitValue(() -> questionStatus(ui).textProperty(), "Correct answer: B"::equals);
+
+                send(peer, pollStarted("intermission", "A poll between questions"));
+                awaitValue(pollPrompt::textProperty, "A poll between questions"::equals);
+                onFx(() -> ui.assertPage("pollView"));
+                send(peer, counts(POLL_CLOSED, "intermission", 0, 0));
+                ui.awaitText("pollPhase", "Poll closed"::equals);
 
                 send(peer, event(LEADERBOARD_UPDATED, Map.of("entries", entries(100))));
                 send(peer, question(BUZZER_OPENED, "q2", "round-2", "Buzzer question"));
@@ -96,12 +102,8 @@ final class QuizUiScenarios {
 
                 send(peer, event(LEADERBOARD_UPDATED, Map.of("entries", entries(1))));
                 send(peer, pollStarted("shared-poll", "Poll on the same socket"));
-                awaitValue(pollLink::visibleProperty, Boolean.TRUE::equals);
+                awaitValue(pollPrompt::textProperty, "Poll on the same socket"::equals);
                 onFx(() -> {
-                    assertFinalQuiz(ui);
-                    ui.click("quizLobbyButton");
-                    ui.assertPage("lobbyView");
-                    ui.click("openPollButton");
                     ui.assertPage("pollView");
                     ui.submit("A");
                 });
@@ -116,7 +118,7 @@ final class QuizUiScenarios {
                     ui.click("backToLobbyButton");
                     assertEquals("View quiz results", ui.button("openQuizButton").getText());
                     ui.click("openQuizButton");
-                    assertFinalQuiz(ui);
+                    assertFinalQuiz(ui, 150);
                     ui.click("quizLobbyButton");
                     ui.click("leaveButton");
                 });
@@ -293,14 +295,14 @@ final class QuizUiScenarios {
             awaitQuiz(ui, "Resize to the minimum player window");
             onFx(() -> assertInQuizViewport(ui, "buzz"));
 
-            transport.emit(event(QUIZ_FINISHED, Map.of("quizId", "quiz-1", "persisted", true, "entries", entries(150))));
+            transport.emit(event(QUIZ_FINISHED, Map.of("quizId", "quiz-1", "persisted", true, "entries", entries(-20))));
             awaitValue(() -> ((Label) quizNode(ui, "heading")).textProperty(), "Final results — saved"::equals);
             onFx(() -> {
                 assertInQuizViewport(ui, "heading");
                 var table = (TableView<?>) quizNode(ui, "leaderboardTable");
                 double columns = table.getVisibleLeafColumns().stream().mapToDouble(column -> column.getWidth()).sum();
                 assertTrue(columns <= table.getWidth() + 1, "All columns should fit the compact leaderboard");
-                assertFinalQuiz(ui);
+                assertFinalQuiz(ui, -20);
                 assertFalse(ui.node("quizInputStatus").isVisible());
             });
         }
@@ -319,9 +321,9 @@ final class QuizUiScenarios {
                 () -> id + " should be fully visible in " + bounds + " but was " + targetBounds);
     }
 
-    private static void assertFinalQuiz(Ui ui) {
+    private static void assertFinalQuiz(Ui ui, int expectedScore) {
         assertEquals("Final results — saved", ((Label) quizNode(ui, "heading")).getText());
-        assertEquals(150, firstScore(ui));
+        assertEquals(expectedScore, firstScore(ui));
         assertFalse(quizNode(ui, "question").isVisible());
         assertFalse(quizNode(ui, "buzzer").isVisible());
     }

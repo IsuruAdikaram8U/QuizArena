@@ -87,7 +87,7 @@ public final class MulticastListener implements AutoCloseable {
     }
 
     private void receiveLoop() {
-        byte[] buffer = new byte[DatagramCodec.MAX_DATAGRAM_BYTES];
+        byte[] buffer = new byte[DatagramCodec.MAX_DATAGRAM_BYTES + 1];
         while (!socket.isClosed()) {
             DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
             try {

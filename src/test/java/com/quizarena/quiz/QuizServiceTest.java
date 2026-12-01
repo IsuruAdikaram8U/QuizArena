@@ -143,7 +143,26 @@ class QuizServiceTest {
             error("QUESTION_CLOSED", h.service.submitAnswer(winner, "4", round, "A"));
             var first = (Map<?, ?>) ((List<?>) await(h.service.leaderboard(winner)).get("entries")).getFirst();
             assertEquals(winner, first.get("playerId"));
-            assertEquals(50, first.get("score"));
+            assertEquals(120, first.get("score"));
+        }
+    }
+
+    @Test void aWrongBuzzerAnswerDeductsPointsOnceAndRanksNegativeScores() {
+        try (var h = new Harness()) {
+            h.start();
+            h.expire();
+            await(h.service.openBuzzer(Duration.ofSeconds(5), Duration.ofSeconds(10)));
+            String round = h.round();
+            await(h.service.pressBuzzer("p0", "4", round));
+            await(h.service.submitAnswer("p0", "4", round, "B"));
+            error("QUESTION_CLOSED", h.service.submitAnswer("p0", "4", round, "B"));
+            h.completeStandardQuestions();
+            var last = await(h.service.finishQuiz()).entries().getLast();
+            assertEquals("p0", last.playerId());
+            assertEquals(-20, last.score());
+            assertEquals(0, last.correctCount());
+            assertEquals(1, last.answeredCount());
+            assertEquals(5, last.rank());
         }
     }
 
@@ -172,6 +191,26 @@ class QuizServiceTest {
             await(h.service.startQuiz("1"));
             h.expire();
             error("BAD_REQUEST", h.service.openBuzzer(Duration.ofSeconds(5), Duration.ofSeconds(10)));
+        }
+    }
+
+    @Test void aSingleQuestionCanRunAsTheOnlyBuzzerRound() {
+        try (var h = new Harness(id -> new Quiz(id, "One question", List.of(question("1"))), null)) {
+            await(h.service.startQuiz("1", "1"));
+            assertEquals(QuizState.BUZZER_READY, h.service.state());
+            assertTrue(h.events.isEmpty());
+            assertTrue(h.scheduler.jobs.isEmpty());
+            error("BAD_REQUEST", h.service.nextQuestion());
+            error("BAD_REQUEST", h.service.finishQuiz());
+
+            await(h.service.openBuzzer(Duration.ofSeconds(10), Duration.ofSeconds(15)));
+            String round = h.round();
+            error("QUESTION_CLOSED", h.service.submitAnswer("p0", "1", round, "A"));
+            await(h.service.pressBuzzer("p0", "1", round));
+            await(h.service.submitAnswer("p0", "1", round, "A"));
+            var winner = await(h.service.finishQuiz()).entries().getFirst();
+            assertEquals("p0", winner.playerId());
+            assertEquals(120, winner.score());
         }
     }
 
@@ -248,6 +287,27 @@ class QuizServiceTest {
             var failure = assertThrows(java.util.concurrent.CompletionException.class,
                     () -> h.service.nextQuestion().join());
             assertInstanceOf(QuizException.class, failure.getCause());
+        }
+    }
+
+    @Test void buzzerWinnerLeavingEndsRoundImmediatelyAndHostCanForceEndRound() {
+        try (var h = new Harness()) {
+            h.start();
+            assertNotNull(h.last(QUESTION_STARTED).payload().get("remainingMs"));
+            await(h.service.endCurrentRound());
+            assertEquals(QuizState.QUESTION_REVIEW, h.service.state());
+            assertEquals("HOST_ENDED", h.last(QUESTION_ENDED).payload().get("reason"));
+
+            await(h.service.openBuzzer(Duration.ofSeconds(10), Duration.ofSeconds(15)));
+            await(h.service.pressBuzzer("p0", "4", h.round()));
+            var winnerPayload = h.last(BUZZER_WINNER).payload();
+            assertEquals("Player 0", winnerPayload.get("playerName"));
+            assertEquals(15_000L, ((Number) winnerPayload.get("remainingMs")).longValue());
+
+            h.directory.roster.remove("p0");
+            h.service.onPlayerLeft("p0");
+            assertEquals(QuizState.QUESTION_REVIEW, h.service.state());
+            assertEquals("BUZZER_WINNER_LEFT", h.last(QUESTION_ENDED).payload().get("reason"));
         }
     }
 }

@@ -47,6 +47,11 @@ public record UdpConfig(
                 Duration.ofSeconds(2), Duration.ofSeconds(6));
     }
 
+    public UdpConfig withTlsPort(int advertisedPort) {
+        return new UdpConfig(discoveryPort, heartbeatPort, multicastGroup, multicastPort, multicastInterface,
+                advertisedPort, heartbeatInterval, heartbeatStaleAfter);
+    }
+
     /** Reads the settings above from the given environment map (normally {@code System.getenv()}). */
     public static UdpConfig fromEnv(Map<String, String> env) {
         UdpConfig base = defaults();

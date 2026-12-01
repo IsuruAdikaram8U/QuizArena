@@ -8,7 +8,6 @@ import javafx.scene.Scene;
 import javafx.stage.Stage;
 
 import java.io.IOException;
-import java.util.function.BiConsumer;
 
 /**
  * Opens the network inspector inside the server JVM (run {@code ServerMain --inspector} on the
@@ -25,18 +24,18 @@ public final class NetworkInspectorWindow {
      * does not stop the server. If no display is available, the problem is reported and the
      * server keeps running.
      */
-    public static void open(NetworkEventBus bus, BiConsumer<String, String> announcer, String defaultRoom) {
+    public static void open(NetworkEventBus bus) {
         Runnable show = () -> {
             try {
                 FXMLLoader loader = new FXMLLoader(NetworkInspectorWindow.class.getResource("/fxml/inspector/NetworkInspector.fxml"));
                 Parent root = loader.load();
                 NetworkInspectorController controller = loader.getController();
-                controller.bind(bus, announcer, defaultRoom);
+                controller.bind(bus);
                 Stage stage = new Stage();
-                stage.setTitle("QuizArena - Network Inspector (host only)");
-                stage.setScene(new Scene(root, 1100, 680));
-                stage.setMinWidth(760);
-                stage.setMinHeight(480);
+                stage.setTitle("QuizArena · Network Inspector (Host Only)");
+                stage.setScene(new Scene(root, 1140, 720));
+                stage.setMinWidth(780);
+                stage.setMinHeight(520);
                 stage.setOnHidden(closed -> controller.stop());
                 stage.show();
             } catch (IOException | RuntimeException failure) {

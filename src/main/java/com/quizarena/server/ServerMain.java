@@ -2,31 +2,23 @@ package com.quizarena.server;
 
 import com.quizarena.metrics.NetworkEvent;
 import com.quizarena.metrics.NetworkEventBus;
+import com.quizarena.security.SecureHostRuntime;
 import com.quizarena.server.inspector.NetworkInspectorWindow;
 import com.quizarena.udp.LanServices;
 import com.quizarena.udp.UdpConfig;
 
 import java.io.IOException;
+import java.sql.SQLException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Entry point for the QuizArena backend.
  *
- * Member 1 owns the NIO gameplay gateway wired up here. Other members add their services in
- * {@link #assemble(ServerConfig)} (see the marked extension points) and register their request
- * handlers on the shared {@link MessageDispatcher}:
- *
- * <pre>
- *   Member 2:  dispatcher.register(pollHandler.supportedTypes(), pollHandler);   // SUBMIT_VOTE
- *   Member 3:  dispatcher.register(quizHandler.supportedTypes(), quizHandler);   // SUBMIT_ANSWER, PRESS_BUZZER, GET_LEADERBOARD
- *   Member 5:  start the TLS host server and call rooms.createRoom()/closeRoom() from HostCommandCoordinator
- *   Member 4:  LanServices (UDP discovery, heartbeat, multicast) is started in main(); when a room's
- *              Poll/Quiz services are created, pass lan.wrap(rooms.eventSink(code)) as their
- *              GameEventSink so game phases are also announced over multicast
- * </pre>
+ * Assembles the gameplay gateway and starts the authenticated host runtime and LAN services.
  *
  * Run: {@code QUIZ_DEV_ROOM=DEMO01 java ...ServerMain} (or {@code --dev-room=DEMO01 --port=5000})
  * to pre-create a room so clients can join before the TLS host service exists.
@@ -45,6 +37,21 @@ public final class ServerMain {
         @Override
         public void close() {
             server.stop();
+        }
+    }
+
+    public record RunningServer(Services gameplay, SecureHostRuntime secureHost, LanServices lan)
+            implements AutoCloseable {
+        @Override public void close() {
+            try {
+                if (secureHost != null) secureHost.close();
+            } finally {
+                try {
+                    lan.close();
+                } finally {
+                    gameplay.close();
+                }
+            }
         }
     }
 
@@ -71,7 +78,50 @@ public final class ServerMain {
         return new Services(config, events, rooms, dispatcher, server);
     }
 
-    public static void main(String[] args) throws IOException, InterruptedException {
+    /** Starts the same integrated backend used by the command-line entry point. */
+    public static RunningServer start(ServerConfig config, UdpConfig udp, Map<String, String> env)
+            throws IOException, SQLException {
+        return start(assemble(config), udp, env);
+    }
+
+    private static RunningServer start(Services gameplay, UdpConfig udp, Map<String, String> env)
+            throws IOException, SQLException {
+        var activeLan = new AtomicReference<LanServices>();
+        SecureHostRuntime secureHost = null;
+        try {
+            gameplay.server().start();
+            if (SecureHostRuntime.isEnabled(env)) {
+                secureHost = SecureHostRuntime.start(env, gameplay.rooms(), gameplay.dispatcher(), (room, message) -> {
+                    LanServices lan = activeLan.get();
+                    if (lan != null) lan.announce(room, message);
+                }, gameplay.events());
+            }
+            if (gameplay.config().devRoomCode() != null) {
+                if (secureHost != null) {
+                    gameplay.events().publish(NetworkEvent.Kind.ERROR, null, null, 0,
+                            "Ignoring --dev-room=" + gameplay.config().devRoomCode()
+                                    + " because secure host control (TLS) is enabled; create rooms through Host Console.");
+                } else {
+                    gameplay.rooms().createRoom(gameplay.config().devRoomCode());
+                }
+            }
+            int tlsPort = secureHost == null ? 0 : secureHost.boundPort();
+            // Advertise the bound ports, including the actual TLS port when the kernel chose it.
+            var lan = LanServices.start(udp.withTlsPort(tlsPort), gameplay.server().boundPort(),
+                    gameplay.rooms(), gameplay.events());
+            activeLan.set(lan);
+            return new RunningServer(gameplay, secureHost, lan);
+        } catch (IOException | SQLException | RuntimeException failure) {
+            try {
+                if (secureHost != null) secureHost.close();
+            } finally {
+                gameplay.close();
+            }
+            throw failure;
+        }
+    }
+
+    public static void main(String[] args) throws IOException, InterruptedException, SQLException {
         boolean inspector = Arrays.asList(args).contains("--inspector");
         String[] settings = Arrays.stream(args).filter(arg -> !arg.equals("--inspector")).toArray(String[]::new);
         ServerConfig config = applyArguments(ServerConfig.fromEnv(System.getenv()), settings);
@@ -90,34 +140,47 @@ public final class ServerMain {
             }
         });
 
-        services.server().start();
+        var running = start(services, udp, System.getenv());
         System.out.printf("Gameplay TCP (NIO) listening on %s:%d%n", config.bindHost(), services.server().boundPort());
 
-        if (config.devRoomCode() != null) {
-            String code = services.rooms().createRoom(config.devRoomCode());
-            System.out.println("Development room created: " + code
-                    + "  (players can JOIN_ROOM with this code; TLS host control is not available yet)");
+        var secureHosts = running.secureHost();
+        if (secureHosts != null) {
+            System.out.printf("Secure host control (TLS 1.3) listening on port %d%n", secureHosts.boundPort());
+        } else {
+            System.out.println("Secure host control disabled (set QUIZ_TLS_ENABLED=true to enable it)");
         }
 
-        // Member 4: supplementary UDP services. Failures are reported as events; TCP keeps running.
-        LanServices lan = LanServices.start(udp, services.server().boundPort(), services.rooms(), services.events());
+        if (config.devRoomCode() != null) {
+            System.out.println("Development room created: " + config.devRoomCode() + " (transport demo)");
+        }
+
+        LanServices lan = running.lan();
         System.out.printf("UDP discovery %s, heartbeat %s, multicast %s%n",
                 lan.discoveryPort() > 0 ? "on port " + lan.discoveryPort() : "unavailable",
                 lan.heartbeatPort() > 0 ? "on port " + lan.heartbeatPort() : "unavailable",
                 lan.multicastAvailable() ? "to " + udp.multicastGroup() + ":" + udp.multicastPort() : "unavailable");
-        if (inspector) {
-            NetworkInspectorWindow.open(services.events(), lan.multicastAvailable() ? lan::announce : null,
-                    config.devRoomCode());
-        }
-        System.out.println("Press Ctrl+C to stop.");
-
         CountDownLatch stopped = new CountDownLatch(1);
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            lan.close();
-            services.close();
-            stopped.countDown();
-        }, "quiz-shutdown"));
-        stopped.await();
+        Thread shutdown = new Thread(() -> {
+            try {
+                running.close();
+            } finally {
+                stopped.countDown();
+            }
+        }, "quiz-shutdown");
+        Runtime.getRuntime().addShutdownHook(shutdown);
+        try {
+            if (inspector) {
+                NetworkInspectorWindow.open(services.events());
+            }
+            System.out.println("Press Ctrl+C to stop.");
+            stopped.await();
+        } finally {
+            try {
+                if (Runtime.getRuntime().removeShutdownHook(shutdown)) running.close();
+            } catch (IllegalStateException shuttingDown) {
+                // The shutdown hook owns the resources once JVM shutdown starts.
+            }
+        }
     }
 
     /** Command-line overrides: {@code --port=5000}, {@code --host=0.0.0.0}, {@code --dev-room=DEMO01}. */

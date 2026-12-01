@@ -4,6 +4,7 @@ import com.quizarena.protocol.MessageHandler;
 import com.quizarena.protocol.ProtocolMessage;
 import com.quizarena.protocol.RequestContext;
 
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -29,7 +30,8 @@ public final class QuizRequestHandler implements MessageHandler {
             if (!supportedTypes().contains(request.type())) {
                 throw new QuizException("UNAUTHORIZED", "Only player quiz requests are accepted here");
             }
-            if (!quiz.roomCode().equals(request.roomCode()) || !quiz.roomCode().equals(context.roomCode())) {
+            String normalizedRoom = request.roomCode() == null ? null : request.roomCode().strip().toUpperCase(Locale.ROOT);
+            if (!quiz.roomCode().equals(normalizedRoom) || !quiz.roomCode().equals(context.roomCode())) {
                 throw new QuizException("ROOM_NOT_FOUND", "Connection is not joined to this room");
             }
             // Identity comes exclusively from M1's trusted connection context, never payload.playerId.

@@ -6,42 +6,56 @@
 <BorderPane xmlns:fx="http://javafx.com/fxml/1" fx:controller="com.quizarena.server.inspector.NetworkInspectorController"
             stylesheets="@../../css/inspector.css" styleClass="inspector">
     <top>
-        <VBox spacing="10" styleClass="inspector-header">
+        <VBox spacing="12" styleClass="inspector-header">
             <HBox alignment="CENTER_LEFT" spacing="12">
                 <Label text="Network Inspector" styleClass="inspector-title"/>
-                <Label text="HOST ONLY · LIVE" styleClass="inspector-badge"/>
+                <Label fx:id="liveBadge" text="HOST ONLY · LIVE" styleClass="inspector-badge"/>
+                <Region HBox.hgrow="ALWAYS"/>
+                <Label fx:id="activeConnPill" text="Active TCP: 0" styleClass="inspector-active-pill"/>
+                <Button fx:id="pauseButton" text="Pause" onAction="#togglePause" styleClass="inspector-quiet-button"/>
             </HBox>
-            <Label text="Real events measured by the server: NIO TCP accepts, reads and writes, UDP discovery, heartbeats and multicast."
+            <Label text="Live server telemetry: Java NIO TCP gameplay, TLS 1.3 host control, UDP LAN discovery, heartbeats, and multicast."
                    styleClass="inspector-muted" wrapText="true"/>
-            <Label fx:id="tcpStats" styleClass="inspector-stat"/>
-            <Label fx:id="udpStats" styleClass="inspector-stat"/>
-            <Label fx:id="alertStats" styleClass="inspector-stat"/>
+            <GridPane hgap="8" vgap="6" styleClass="inspector-stats-grid">
+                <columnConstraints>
+                    <ColumnConstraints percentWidth="50" hgrow="ALWAYS"/>
+                    <ColumnConstraints percentWidth="50" hgrow="ALWAYS"/>
+                </columnConstraints>
+                <Label fx:id="tcpStats" styleClass="inspector-stat-card, stat-tcp" maxWidth="Infinity"
+                       GridPane.columnIndex="0" GridPane.rowIndex="0"/>
+                <Label fx:id="tlsStats" styleClass="inspector-stat-card, stat-tls" maxWidth="Infinity"
+                       GridPane.columnIndex="1" GridPane.rowIndex="0"/>
+                <Label fx:id="udpStats" styleClass="inspector-stat-card, stat-udp" maxWidth="Infinity"
+                       GridPane.columnIndex="0" GridPane.rowIndex="1"/>
+                <Label fx:id="alertStats" styleClass="inspector-stat-card, stat-alert" maxWidth="Infinity"
+                       GridPane.columnIndex="1" GridPane.rowIndex="1"/>
+            </GridPane>
+            <HBox alignment="CENTER_LEFT" spacing="8" styleClass="inspector-toolbar">
+                <Label text="Filter:" styleClass="inspector-filter-label"/>
+                <HBox spacing="5" styleClass="inspector-filter-group">
+                    <Button fx:id="filterAll" text="All" onAction="#showAll" styleClass="inspector-filter-tab"/>
+                    <Button fx:id="filterTcp" text="TCP" onAction="#showTcp" styleClass="inspector-filter-tab"/>
+                    <Button fx:id="filterUdp" text="UDP" onAction="#showUdp" styleClass="inspector-filter-tab"/>
+                    <Button fx:id="filterTls" text="TLS 1.3" onAction="#showTls" styleClass="inspector-filter-tab"/>
+                    <Button fx:id="filterAlerts" text="Warnings &amp; Errors" onAction="#showAlerts" styleClass="inspector-filter-tab"/>
+                </HBox>
+                <Region HBox.hgrow="ALWAYS"/>
+                <CheckBox fx:id="hideHeartbeats" text="Hide UDP heartbeats" onAction="#toggleHeartbeats"
+                          styleClass="inspector-checkbox"/>
+            </HBox>
         </VBox>
     </top>
     <center>
         <TableView fx:id="eventTable" styleClass="inspector-table">
             <columnResizePolicy><TableView fx:constant="CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN"/></columnResizePolicy>
             <columns>
-                <TableColumn fx:id="timeColumn" text="Time" prefWidth="100" sortable="false"/>
-                <TableColumn fx:id="kindColumn" text="Kind" prefWidth="140" sortable="false"/>
-                <TableColumn fx:id="connectionColumn" text="Connection" prefWidth="95" sortable="false"/>
-                <TableColumn fx:id="remoteColumn" text="Remote" prefWidth="170" sortable="false"/>
-                <TableColumn fx:id="bytesColumn" text="Bytes" prefWidth="70" sortable="false"/>
-                <TableColumn fx:id="detailColumn" text="Detail" prefWidth="420" sortable="false"/>
+                <TableColumn fx:id="timeColumn" text="Time" prefWidth="105" sortable="false"/>
+                <TableColumn fx:id="kindColumn" text="Kind" prefWidth="165" sortable="false"/>
+                <TableColumn fx:id="connectionColumn" text="Connection" prefWidth="105" sortable="false"/>
+                <TableColumn fx:id="remoteColumn" text="Remote" prefWidth="175" sortable="false"/>
+                <TableColumn fx:id="bytesColumn" text="Bytes" prefWidth="85" sortable="false"/>
+                <TableColumn fx:id="detailColumn" text="Detail" prefWidth="440" sortable="false"/>
             </columns>
         </TableView>
     </center>
-    <bottom>
-        <VBox spacing="8" styleClass="inspector-footer">
-            <Label text="Multicast announcement (supplementary; never answers or scores)" styleClass="inspector-muted"/>
-            <HBox spacing="10" alignment="CENTER_LEFT">
-                <TextField fx:id="announceRoom" promptText="Room code" prefWidth="130" accessibleText="Room code"/>
-                <TextField fx:id="announceMessage" promptText="e.g. Round starts in 1 minute" HBox.hgrow="ALWAYS"
-                           accessibleText="Announcement message" onAction="#announce"/>
-                <Button fx:id="announceButton" text="Send announcement" onAction="#announce" styleClass="inspector-button"/>
-            </HBox>
-            <Label fx:id="announceStatus" styleClass="inspector-feedback" wrapText="true"/>
-            <padding><Insets top="12" right="18" bottom="14" left="18"/></padding>
-        </VBox>
-    </bottom>
 </BorderPane>

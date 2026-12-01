@@ -12,6 +12,7 @@ import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
+import javafx.scene.control.ProgressBar;
 import javafx.scene.control.RadioButton;
 import javafx.scene.control.TextField;
 
@@ -202,6 +203,9 @@ final class PlayerUiScenarios {
             onFx(() -> {
                 assertEquals("3 votes counted", ui.text("pollTotal"));
                 assertEquals(List.of("1 vote", "2 votes"), ui.optionCounts());
+                assertEquals("67%", ui.text("pollShare-A"));
+                assertEquals("33%", ui.text("pollShare-B"));
+                assertEquals(2.0 / 3, ((ProgressBar) ui.node("pollMeter-A")).getProgress(), 0.001);
             });
             vote.acceptVote();
             onFx(() -> {
@@ -218,6 +222,7 @@ final class PlayerUiScenarios {
             transport.emit(counts(POLL_RESULTS, "poll-1", 9, 9));
             onFx(() -> {
                 assertEquals("5 votes counted", ui.text("pollTotal"));
+                assertEquals("60%", ui.text("pollShare-B"));
                 assertTrue(ui.option("A").isDisabled());
                 ui.click("backToLobbyButton");
                 ui.assertPage("lobbyView");

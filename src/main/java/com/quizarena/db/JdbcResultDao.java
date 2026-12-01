@@ -1,5 +1,6 @@
 package com.quizarena.db;
 
+import com.quizarena.quiz.QuizException;
 import com.quizarena.quiz.ResultSnapshot;
 
 import javax.sql.DataSource;
@@ -15,6 +16,24 @@ public final class JdbcResultDao implements ResultDao {
     private final DataSource source;
 
     public JdbcResultDao(DataSource source) { this.source = Objects.requireNonNull(source); }
+
+    @Override public void requireSignedScores() throws SQLException {
+        try (var connection = source.getConnection();
+             var statement = connection.prepareStatement("""
+                     SELECT 1 FROM information_schema.TABLE_CONSTRAINTS
+                     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'quiz_results'
+                       AND CONSTRAINT_NAME = 'chk_quiz_results_score' AND CONSTRAINT_TYPE = 'CHECK'
+                       AND ENFORCED = 'YES'
+                     """)) {
+            statement.setQueryTimeout(10);
+            try (var rows = statement.executeQuery()) {
+                if (rows.next()) {
+                    throw new QuizException("SCHEMA_UPGRADE_REQUIRED",
+                            "Update the QuizArena database for buzzer penalties. On Windows, run the starter with -InitializeDatabase once.");
+                }
+            }
+        }
+    }
 
     @Override public void save(ResultSnapshot snapshot) throws SQLException {
         try (var connection = source.getConnection()) {
@@ -62,7 +81,7 @@ public final class JdbcResultDao implements ResultDao {
             try (var rows = statement.executeQuery()) {
                 if (!rows.next()) throw new SQLException("Session does not exist for this room");
                 String existingQuizId = rows.getString("quiz_id");
-                if (existingQuizId != null && !snapshot.quizId().equals(existingQuizId)) {
+                if (existingQuizId != null && !existingQuizId.equals(snapshot.quizId())) {
                     throw new SQLException("Session belongs to a different quiz");
                 }
                 return rows.getString("status");
@@ -87,7 +106,12 @@ public final class JdbcResultDao implements ResultDao {
                 statement.setInt(7, entry.rank());
                 statement.addBatch();
             }
-            statement.executeBatch();
+            int[] counts = statement.executeBatch();
+            for (int count : counts) {
+                if (count == java.sql.Statement.EXECUTE_FAILED) {
+                    throw new SQLException("Batch result insert failed");
+                }
+            }
         }
     }
 

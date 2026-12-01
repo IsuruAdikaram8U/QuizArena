@@ -8,6 +8,7 @@ import java.util.Objects;
 import java.util.function.BiConsumer;
 
 import static com.quizarena.protocol.MessageTypes.BUZZER_OPENED;
+import static com.quizarena.protocol.MessageTypes.POLL_CLOSED;
 import static com.quizarena.protocol.MessageTypes.POLL_STARTED;
 import static com.quizarena.protocol.MessageTypes.QUESTION_STARTED;
 import static com.quizarena.protocol.MessageTypes.QUIZ_FINISHED;
@@ -26,6 +27,7 @@ public final class AnnouncingEventSink implements GameEventSink {
 
     private static final Map<String, String> ANNOUNCEMENTS = Map.of(
             POLL_STARTED, "A live poll is open. Vote now!",
+            POLL_CLOSED, "The live poll has closed.",
             QUESTION_STARTED, "A new question has started.",
             BUZZER_OPENED, "Buzzer round is open!",
             QUIZ_FINISHED, "The quiz has finished. Check the final leaderboard.",
@@ -48,12 +50,17 @@ public final class AnnouncingEventSink implements GameEventSink {
     @Override
     public void broadcast(ProtocolMessage event) {
         delegate.broadcast(event); // authoritative delivery first
-        String text = announcementFor(event.type());
-        if (text == null || event.roomCode() == null) {
+        announce(event.roomCode(), event.type());
+    }
+
+    /** Announces events already delivered over TCP by the room registry. */
+    public void announce(String roomCode, String type) {
+        String text = announcementFor(type);
+        if (text == null || roomCode == null) {
             return;
         }
         try {
-            announcer.accept(event.roomCode(), text);
+            announcer.accept(roomCode, text);
         } catch (RuntimeException failure) {
             LOG.log(System.Logger.Level.WARNING, "Multicast announcement failed", failure);
         }

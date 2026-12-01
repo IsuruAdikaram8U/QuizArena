@@ -56,8 +56,12 @@ public final class MessageCodec {
             );
         }
 
-        return MAPPER.readValue(
+        ProtocolMessage decoded = MAPPER.readValue(
                 json, ProtocolMessage.class
         );
+        if (decoded == null) {
+            throw new IOException("Empty or null protocol message");
+        }
+        return decoded;
     }
 }

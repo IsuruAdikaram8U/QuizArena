@@ -18,6 +18,8 @@ config.local.properties
 *.pfx
 *.key
 *.pem
+*.crt
+*.cer
 
 # Logs
 *.log
@@ -27,6 +29,8 @@ logs/
 .DS_Store
 Thumbs.db
 
-
+# Internal team / dev notes (keep out of GitHub)
+docs/
+scripts/run-member3-preview.ps1
 .claude/
 cp.txt

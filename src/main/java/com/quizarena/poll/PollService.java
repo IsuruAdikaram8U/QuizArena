@@ -10,6 +10,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 import static com.quizarena.protocol.MessageTypes.POLL_CLOSED;
 import static com.quizarena.protocol.MessageTypes.POLL_RESULTS;
@@ -57,9 +58,7 @@ public final class PollService implements AutoCloseable {
 
         var next = new Poll(question, definition);
         PollSnapshot initial = next.snapshot();
-        ProtocolMessage started = event(POLL_STARTED, Map.of("pollId", initial.pollId(),
-                "question", initial.question(), "options", initial.options(), "counts", initial.counts()));
-        validateEventSizes(started, initial);
+        validateEventSize(initial);
 
         synchronized (lock) {
             ensureRoomOpen();
@@ -67,7 +66,7 @@ public final class PollService implements AutoCloseable {
                 throw new PollException("BAD_REQUEST", "A poll is already open");
             }
             current = next;
-            enqueue(started);
+            enqueue(pollStarted(initial, initial.counts()));
             return initial;
         }
     }
@@ -106,6 +105,16 @@ public final class PollService implements AutoCloseable {
         }
     }
 
+    /** Replays the live poll to a single newly joined player in order with votes and closure. */
+    public void sendOpenPoll(Consumer<ProtocolMessage> deliver) {
+        synchronized (lock) {
+            if (current != null && current.isOpen()) {
+                var snapshot = current.snapshot();
+                deliver.accept(pollStarted(snapshot, snapshot.counts()));
+            }
+        }
+    }
+
     /** Called when the owning room closes. The room service owns the ROOM_CLOSED event. */
     @Override
     public void close() {
@@ -139,13 +148,17 @@ public final class PollService implements AutoCloseable {
         return new ProtocolMessage(type, null, roomCode, null, null, payload);
     }
 
-    private void validateEventSizes(ProtocolMessage started, PollSnapshot initial) {
+    private ProtocolMessage pollStarted(PollSnapshot poll, Map<String, Integer> counts) {
+        return event(POLL_STARTED, Map.of("pollId", poll.pollId(), "question", poll.question(),
+                "options", poll.options(), "counts", counts));
+    }
+
+    private void validateEventSize(PollSnapshot initial) {
         try {
-            MessageCodec.encodeLine(started);
-            // Reserve enough bytes for every count to grow while the poll is open.
+            // The replay includes the definition as well as vote counts after they have grown.
             Map<String, Integer> maxCounts = new HashMap<>();
             initial.options().keySet().forEach(id -> maxCounts.put(id, Integer.MAX_VALUE));
-            MessageCodec.encodeLine(event(POLL_RESULTS, Map.of("pollId", initial.pollId(), "counts", maxCounts)));
+            MessageCodec.encodeLine(pollStarted(initial, maxCounts));
         } catch (JsonProcessingException | IllegalArgumentException failure) {
             throw new PollException("BAD_REQUEST", "Poll details cannot be encoded within the gameplay frame limit");
         }
