@@ -1,7 +1,8 @@
 # QuizArena database setup
 
-QuizArena uses MySQL 8.4 and five persistent tables. Live room membership,
-active polls, timers and in-progress scores remain in memory.
+QuizArena uses MySQL 8.4. The teacher's standalone questions live in
+`question_bank`. Live room membership, active polls, timers and in-progress
+scores remain in memory.
 
 ## Initialize the development database
 
@@ -13,6 +14,12 @@ mysql -u root -p quizarena < sql/schema.sql
 
 The schema contains `CREATE TABLE IF NOT EXISTS`, so applying it again does not
 delete existing data. It does not create users or contain passwords.
+
+Apply this schema once to an existing database to create the Question Bank
+and enable buzzer penalties. The score upgrade allows a penalty to take a
+score below zero. Existing results are preserved.
+On Windows, use the starter's `-InitializeDatabase` option with a MySQL
+administrator account.
 
 Verify the result:
 
@@ -29,8 +36,15 @@ Expected tables:
 - `hosts`
 - `quizzes`
 - `questions`
+- `question_bank`
 - `quiz_sessions`
 - `quiz_results`
+
+The bank stores the question, four options, correct option, points and
+duration for the signed-in host. A session played one question at a time
+saves its final scores against the room's session ID with an empty
+`quiz_id`. Saved quiz IDs continue to identify sessions run through the
+saved-quiz protocol.
 
 ## Application connection settings
 

@@ -1,5 +1,8 @@
 package com.quizarena.security.tls;
 
+import com.quizarena.metrics.NetworkEvent;
+import com.quizarena.metrics.NetworkEventBus;
+
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
@@ -18,9 +21,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class TlsHostServer implements AutoCloseable {
     private static final System.Logger LOG = System.getLogger(TlsHostServer.class.getName());
 
-    private final TlsServerConfig config;
+    private final String bindHost;
+    private final int port;
+    private final int socketTimeoutMillis;
     private final SSLContext context;
     private final TlsRequestHandler handler;
+    private final NetworkEventBus events;
     private final Semaphore permits;
     private final Set<TlsHostSession> sessions = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean running = new AtomicBoolean();
@@ -29,9 +35,18 @@ public final class TlsHostServer implements AutoCloseable {
     private Thread acceptThread;
 
     public TlsHostServer(TlsServerConfig config, SSLContext context, TlsRequestHandler handler) {
-        this.config = Objects.requireNonNull(config, "config");
+        this(config, context, handler, null);
+    }
+
+    public TlsHostServer(TlsServerConfig config, SSLContext context, TlsRequestHandler handler,
+                         NetworkEventBus events) {
+        Objects.requireNonNull(config, "config");
+        this.bindHost = config.bindHost();
+        this.port = config.port();
+        this.socketTimeoutMillis = Math.toIntExact(config.socketTimeout().toMillis());
         this.context = Objects.requireNonNull(context, "context");
         this.handler = Objects.requireNonNull(handler, "handler");
+        this.events = events;
         this.permits = new Semaphore(config.maxConnections());
     }
 
@@ -41,10 +56,14 @@ public final class TlsHostServer implements AutoCloseable {
             listener = (SSLServerSocket) context.getServerSocketFactory().createServerSocket();
             listener.setEnabledProtocols(new String[] { "TLSv1.3" });
             listener.setNeedClientAuth(false);
-            listener.bind(new InetSocketAddress(config.bindHost(), config.port()));
+            listener.bind(new InetSocketAddress(bindHost, port));
             workers = Executors.newCachedThreadPool(Thread.ofPlatform().daemon()
                     .name("quiz-tls-session-", 0).factory());
             acceptThread = Thread.ofPlatform().daemon().name("quiz-tls-accept").start(this::acceptLoop);
+            if (events != null) {
+                events.publish(NetworkEvent.Kind.SERVER_STARTED, null, "tls:" + boundPort(), 0,
+                        "TLS 1.3 host control listening");
+            }
         } catch (IOException | RuntimeException failure) {
             running.set(false);
             closeListener();
@@ -67,12 +86,18 @@ public final class TlsHostServer implements AutoCloseable {
             try {
                 SSLSocket socket = (SSLSocket) listener.accept();
                 socket.setEnabledProtocols(new String[] { "TLSv1.3" });
-                socket.setSoTimeout(Math.toIntExact(config.socketTimeout().toMillis()));
+                socket.setSoTimeout(socketTimeoutMillis);
                 if (!permits.tryAcquire()) {
+                    if (events != null) {
+                        events.publish(NetworkEvent.Kind.ERROR, null,
+                                String.valueOf(socket.getRemoteSocketAddress()), 0,
+                                "TLS connection limit reached; refused");
+                    }
                     socket.close();
                     continue;
                 }
-                TlsHostSession session = new TlsHostSession(socket, handler);
+                TlsHostSession session = new TlsHostSession(socket, handler,
+                        java.time.Duration.ofMillis(socketTimeoutMillis), events);
                 sessions.add(session);
                 workers.execute(() -> runSession(session));
             } catch (SocketException failure) {

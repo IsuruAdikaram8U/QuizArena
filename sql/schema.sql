@@ -77,10 +77,33 @@ CREATE TABLE IF NOT EXISTS questions (
     CONSTRAINT chk_questions_option_d_not_blank CHECK (CHAR_LENGTH(TRIM(option_d)) > 0),
     CONSTRAINT chk_questions_correct_option CHECK (correct_option IN ('A', 'B', 'C', 'D')),
     CONSTRAINT chk_questions_points CHECK (points BETWEEN 1 AND 1000000),
-    CONSTRAINT chk_questions_duration CHECK (duration_seconds BETWEEN 1 AND 3600)
+    CONSTRAINT chk_questions_duration CHECK (duration_seconds BETWEEN 1 AND 600)
 ) ENGINE = InnoDB
   DEFAULT CHARACTER SET = utf8mb4
   COLLATE = utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS question_bank (
+    id               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    created_by       BIGINT UNSIGNED NOT NULL,
+    question_text    VARCHAR(1000) NOT NULL,
+    option_a         VARCHAR(500) NOT NULL,
+    option_b         VARCHAR(500) NOT NULL,
+    option_c         VARCHAR(500) NOT NULL,
+    option_d         VARCHAR(500) NOT NULL,
+    correct_option   ENUM('A', 'B', 'C', 'D') NOT NULL,
+    points           INT UNSIGNED NOT NULL,
+    duration_seconds INT UNSIGNED NOT NULL,
+    PRIMARY KEY (id),
+    KEY idx_question_bank_host (created_by, id),
+    CONSTRAINT fk_question_bank_host FOREIGN KEY (created_by) REFERENCES hosts (id),
+    CONSTRAINT chk_bank_text_not_blank CHECK (CHAR_LENGTH(TRIM(question_text)) > 0),
+    CONSTRAINT chk_bank_option_a_not_blank CHECK (CHAR_LENGTH(TRIM(option_a)) > 0),
+    CONSTRAINT chk_bank_option_b_not_blank CHECK (CHAR_LENGTH(TRIM(option_b)) > 0),
+    CONSTRAINT chk_bank_option_c_not_blank CHECK (CHAR_LENGTH(TRIM(option_c)) > 0),
+    CONSTRAINT chk_bank_option_d_not_blank CHECK (CHAR_LENGTH(TRIM(option_d)) > 0),
+    CONSTRAINT chk_bank_points CHECK (points BETWEEN 1 AND 1000000),
+    CONSTRAINT chk_bank_duration CHECK (duration_seconds BETWEEN 1 AND 600)
+) ENGINE = InnoDB DEFAULT CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS quiz_sessions (
     id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -130,9 +153,18 @@ CREATE TABLE IF NOT EXISTS quiz_results (
         ON UPDATE RESTRICT ON DELETE CASCADE,
     CONSTRAINT chk_quiz_results_player_key_not_blank CHECK (CHAR_LENGTH(TRIM(player_key)) > 0),
     CONSTRAINT chk_quiz_results_player_name_not_blank CHECK (CHAR_LENGTH(TRIM(player_name)) > 0),
-    CONSTRAINT chk_quiz_results_score CHECK (score >= 0),
     CONSTRAINT chk_quiz_results_counts CHECK (correct_count <= answered_count),
     CONSTRAINT chk_quiz_results_rank CHECK (final_rank >= 1)
 ) ENGINE = InnoDB
   DEFAULT CHARACTER SET = utf8mb4
   COLLATE = utf8mb4_0900_ai_ci;
+
+-- Upgrade existing databases to allow buzzer penalties below zero.
+SET @quizarena_score_upgrade = IF(EXISTS (
+    SELECT 1 FROM information_schema.TABLE_CONSTRAINTS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'quiz_results'
+      AND CONSTRAINT_NAME = 'chk_quiz_results_score' AND CONSTRAINT_TYPE = 'CHECK'
+), 'ALTER TABLE quiz_results DROP CHECK chk_quiz_results_score', 'DO 0');
+PREPARE quizarena_score_upgrade FROM @quizarena_score_upgrade;
+EXECUTE quizarena_score_upgrade;
+DEALLOCATE PREPARE quizarena_score_upgrade;

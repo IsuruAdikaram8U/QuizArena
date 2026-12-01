@@ -37,6 +37,9 @@ public final class HostControlVerifier {
             int port = Integer.parseInt(System.getenv().getOrDefault("QUIZ_TLS_PORT", "8443"));
 
             try (SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket(host, port)) {
+                var parameters = socket.getSSLParameters();
+                parameters.setEndpointIdentificationAlgorithm("HTTPS");
+                socket.setSSLParameters(parameters);
                 socket.setEnabledProtocols(new String[] { "TLSv1.3" });
                 socket.startHandshake();
                 var frames = new TlsFrameReader(new BufferedInputStream(socket.getInputStream()));
@@ -48,8 +51,11 @@ public final class HostControlVerifier {
                 send(socket, new ProtocolMessage(CREATE_ROOM, "verify-room", null, null, null, Map.of()));
                 ProtocolMessage room = receive(frames);
                 requireOk(room, CREATE_ROOM_RESULT);
-                console.printf("TLS %s login succeeded; created room %s.%n",
-                        socket.getSession().getProtocol(), room.payload().get("roomCode"));
+                String roomCode = String.valueOf(room.payload().get("roomCode"));
+                send(socket, new ProtocolMessage(CLOSE_ROOM, "verify-close", roomCode, null, null, Map.of()));
+                requireOk(receive(frames), CLOSE_ROOM_RESULT);
+                console.printf("TLS %s login succeeded; created and closed test room %s.%n",
+                        socket.getSession().getProtocol(), roomCode);
             }
         } finally {
             if (storePassword != null) Arrays.fill(storePassword, '\0');
