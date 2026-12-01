@@ -33,7 +33,10 @@ public final class MessageDispatcher {
 
     /** Host-only commands. Valid solely on the TLS host-control channel. */
     public static final Set<String> HOST_COMMANDS = Set.of(
-            HOST_LOGIN, CREATE_ROOM, START_POLL, CLOSE_POLL, START_QUIZ, NEXT_QUESTION, OPEN_BUZZER, FINISH_QUIZ);
+            HOST_LOGIN, CREATE_ROOM, CLOSE_ROOM, START_POLL, CLOSE_POLL, CREATE_QUIZ, LIST_QUIZZES, LIST_QUIZ_QUESTIONS,
+            GET_QUIZ_QUESTION, UPDATE_QUIZ_QUESTION,
+            START_QUIZ, NEXT_QUESTION, OPEN_BUZZER, FINISH_QUIZ, SEND_QUESTION, GET_ROOM_ACTIVITY,
+            SAVE_BANK_QUESTION, LIST_BANK_QUESTIONS, GET_BANK_QUESTION);
 
     private static final Pattern TYPE_PATTERN = Pattern.compile("[A-Z][A-Z0-9_]{0,47}");
     private static final System.Logger LOG = System.getLogger(MessageDispatcher.class.getName());

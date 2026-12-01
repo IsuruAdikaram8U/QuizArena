@@ -1,9 +1,11 @@
 package com.quizarena.client.quiz;
 
+import com.quizarena.client.UiTransitions;
 import com.quizarena.protocol.ProtocolMessage;
 import javafx.application.Platform;
 import javafx.fxml.FXML;
 import javafx.scene.control.Label;
+import javafx.scene.layout.VBox;
 
 import java.util.Map;
 import java.util.Objects;
@@ -13,8 +15,11 @@ import static com.quizarena.protocol.MessageTypes.*;
 /** FXML entry point. Bind after JOIN_ROOM; close when leaving. One screen instance per joined session. */
 public final class QuizScreenController implements AutoCloseable {
     @FXML private Label connectionStatus;
+    @FXML private VBox question;
     @FXML private QuestionController questionController;
+    @FXML private VBox buzzer;
     @FXML private BuzzerController buzzerController;
+    @FXML private VBox leaderboard;
     @FXML private LeaderboardController leaderboardController;
     private AutoCloseable subscription;
     private String roomCode;
@@ -31,6 +36,7 @@ public final class QuizScreenController implements AutoCloseable {
         this.playerId = Objects.requireNonNull(playerId);
         questionController.bind(client, roomCode);
         buzzerController.bind(client, roomCode);
+        leaderboardController.setCurrentPlayerId(playerId);
         connected = true;
         connectionStatus.setText("Room " + roomCode + " · Waiting for the host");
         subscription = client.subscribe(event -> Platform.runLater(() -> receive(event)));
@@ -51,42 +57,65 @@ public final class QuizScreenController implements AutoCloseable {
             case QUESTION_STARTED -> {
                 activeRound = (String) payload.get("roundId");
                 roundOpen = true;
+                showBuzzer(false);
                 questionController.show(payload, true);
                 buzzerController.stop("Buzzer is not open.");
                 connectionStatus.setText("Room " + roomCode + " · Question in progress");
+                UiTransitions.enter(question);
             }
             case BUZZER_OPENED -> {
                 activeRound = (String) payload.get("roundId");
                 roundOpen = true;
+                showBuzzer(true);
                 questionController.show(payload, false);
                 buzzerController.open(payload);
                 connectionStatus.setText("Room " + roomCode + " · Buzzer round");
+                UiTransitions.popIn(buzzer);
+                UiTransitions.enter(question);
             }
             case BUZZER_WINNER -> {
                 if (!roundOpen || !Objects.equals(activeRound, payload.get("roundId"))) return;
                 boolean winner = playerId.equals(payload.get("playerId"));
-                buzzerController.stop(winner ? "You won the buzzer!" : "Winner: " + payload.get("playerId"));
-                questionController.allowBuzzerAnswer(activeRound,
-                        ((Number) payload.get("deadlineEpochMs")).longValue(), winner);
+                String winnerName = payload.get("playerName") instanceof String name ? name : "";
+                long remainingMs = payload.get("remainingMs") instanceof Number remaining
+                        ? remaining.longValue()
+                        : ((Number) payload.get("deadlineEpochMs")).longValue() - System.currentTimeMillis();
+                String otherMessage = winnerName.isBlank()
+                        ? "Another player won the buzzer."
+                        : winnerName + " won the buzzer.";
+                buzzerController.stop(winner ? "You won the buzzer!" : otherMessage);
+                questionController.allowBuzzerAnswer(activeRound, remainingMs, winner, winnerName);
             }
             case QUESTION_ENDED -> {
                 if (!Objects.equals(activeRound, payload.get("roundId"))) return;
                 roundOpen = false;
                 questionController.end(payload);
                 buzzerController.stop("Round ended.");
+                showBuzzer(false);
                 connectionStatus.setText("Room " + roomCode + " · Waiting for the next round");
             }
-            case LEADERBOARD_UPDATED, LEADERBOARD_RESULT -> leaderboardController.show(payload, false);
+            case LEADERBOARD_UPDATED, LEADERBOARD_RESULT -> {
+                leaderboardController.show(payload, false);
+                UiTransitions.fadeIn(leaderboard);
+            }
             case QUIZ_FINISHED -> {
                 roundOpen = false;
-                leaderboardController.show(payload, Boolean.TRUE.equals(payload.get("persisted")));
-                questionController.setConnected(false);
+                boolean persisted = Boolean.TRUE.equals(payload.get("persisted"));
+                leaderboardController.show(payload, persisted);
+                questionController.finish(persisted);
                 buzzerController.stop("Quiz finished.");
-                connectionStatus.setText("Quiz finished · Results saved");
+                showBuzzer(false);
+                connectionStatus.setText(persisted ? "Quiz finished · Results saved" : "Quiz finished");
+                UiTransitions.popIn(leaderboard);
             }
             case ROOM_CLOSED -> disconnected();
             default -> { /* M2 routes unrelated lobby/poll messages elsewhere. */ }
         }
+    }
+
+    private void showBuzzer(boolean visible) {
+        buzzer.setVisible(visible);
+        buzzer.setManaged(visible);
     }
 
     @Override public void close() {

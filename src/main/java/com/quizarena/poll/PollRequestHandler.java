@@ -4,6 +4,7 @@ import com.quizarena.protocol.MessageHandler;
 import com.quizarena.protocol.ProtocolMessage;
 import com.quizarena.protocol.RequestContext;
 
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -46,13 +47,14 @@ public final class PollRequestHandler implements MessageHandler {
                     || request.status() != null || request.errorCode() != null) {
                 throw new PollException("BAD_REQUEST", "Invalid vote request envelope");
             }
-            if (!polls.roomCode().equals(request.roomCode()) || !polls.roomCode().equals(context.roomCode())) {
+            String normalizedRoom = request.roomCode().strip().toUpperCase(Locale.ROOT);
+            if (!polls.roomCode().equals(normalizedRoom) || !polls.roomCode().equals(context.roomCode())) {
                 throw new PollException("ROOM_NOT_FOUND", "Connection is not joined to the requested room");
             }
             String pollId = text(request, "pollId");
             String optionId = text(request, "optionId");
             polls.submitVote(context.playerId(), pollId, optionId);
-            return new ProtocolMessage(SUBMIT_VOTE_RESULT, request.requestId(), request.roomCode(), "OK", null,
+            return new ProtocolMessage(SUBMIT_VOTE_RESULT, request.requestId(), polls.roomCode(), "OK", null,
                     Map.of("accepted", true, "pollId", pollId, "optionId", optionId));
         } catch (PollException failure) {
             return error(SUBMIT_VOTE_RESULT, request, failure.code());

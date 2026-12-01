@@ -4,6 +4,7 @@ import com.quizarena.protocol.ProtocolMessage;
 import javafx.animation.KeyFrame;
 import javafx.animation.Timeline;
 import javafx.application.Platform;
+import javafx.css.PseudoClass;
 import javafx.fxml.FXML;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
@@ -14,10 +15,13 @@ import javafx.util.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import static com.quizarena.protocol.MessageTypes.SUBMIT_ANSWER;
 
 public final class QuestionController implements AutoCloseable {
+    private static final PseudoClass CORRECT = PseudoClass.getPseudoClass("correct");
+    private static final PseudoClass INCORRECT = PseudoClass.getPseudoClass("incorrect");
     @FXML private Label questionText;
     @FXML private Label countdown;
     @FXML private Label status;
@@ -33,7 +37,7 @@ public final class QuestionController implements AutoCloseable {
     private String roomCode;
     private String questionId;
     private String roundId;
-    private long deadline;
+    private long deadlineNanos;
     private boolean answeringAllowed;
     private boolean connected;
     private boolean submitted;
@@ -63,8 +67,12 @@ public final class QuestionController implements AutoCloseable {
         roundId = (String) payload.get("roundId");
         questionText.setText((String) payload.get("text"));
         Map<?, ?> texts = (Map<?, ?>) payload.get("options");
-        for (var option : options) option.setText(option.getUserData() + ". " + texts.get(option.getUserData()));
-        deadline = ((Number) payload.get("deadlineEpochMs")).longValue();
+        for (var option : options) {
+            option.setText(option.getUserData() + ". " + texts.get(option.getUserData()));
+            option.pseudoClassStateChanged(CORRECT, false);
+            option.pseudoClassStateChanged(INCORRECT, false);
+        }
+        deadlineNanos = monotonicDeadline(payload);
         answeringAllowed = allowed;
         submitted = false;
         pending = false;
@@ -74,21 +82,48 @@ public final class QuestionController implements AutoCloseable {
         refresh();
     }
 
-    void allowBuzzerAnswer(String id, long deadline, boolean winner) {
+    void allowBuzzerAnswer(String id, long remainingMs, boolean winner, String winnerName) {
         if (!id.equals(roundId)) return;
-        this.deadline = deadline;
+        this.deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, remainingMs));
         answeringAllowed = winner;
-        status.setText(winner ? "You won the buzzer. Choose your answer." : "Another player won the buzzer.");
+        String who = (winnerName != null && !winnerName.isBlank()) ? winnerName + " won the buzzer." : "Another player won the buzzer.";
+        status.setText(winner ? "You won the buzzer. Choose your answer." : who);
         refresh();
+    }
+
+    void finish(boolean persisted) {
+        answeringAllowed = false;
+        pending = false;
+        timer.stop();
+        countdown.setText("Quiz finished");
+        status.setText(persisted ? "Quiz finished. Final scores are saved below." : "Quiz finished.");
+        refresh();
+    }
+
+    private static long monotonicDeadline(Map<String, Object> payload) {
+        long remainingMs;
+        if (payload.get("remainingMs") instanceof Number remaining) {
+            remainingMs = remaining.longValue();
+        } else {
+            remainingMs = ((Number) payload.get("deadlineEpochMs")).longValue() - System.currentTimeMillis();
+        }
+        return System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, remainingMs));
     }
 
     void end(Map<String, Object> payload) {
         if (!payload.get("roundId").equals(roundId)) return;
+        boolean answerSent = submitted || pending;
         answeringAllowed = false;
         pending = false;
         timer.stop();
         countdown.setText("Round ended");
-        status.setText("Correct answer: " + payload.get("correctOptionId"));
+        Object correctOption = payload.get("correctOptionId");
+        for (var option : options) {
+            boolean correct = option.getUserData().equals(correctOption);
+            option.pseudoClassStateChanged(CORRECT, correct);
+            option.pseudoClassStateChanged(INCORRECT, answerSent && !correct && option.isSelected());
+        }
+        status.setText("Correct answer: " + correctOption);
         refresh();
     }
 
@@ -139,7 +174,7 @@ public final class QuestionController implements AutoCloseable {
     }
 
     private boolean canAnswer() {
-        return connected && answeringAllowed && !submitted && !pending && System.currentTimeMillis() < deadline;
+        return connected && answeringAllowed && !submitted && !pending && System.nanoTime() < deadlineNanos;
     }
 
     private void refresh() {
@@ -147,7 +182,7 @@ public final class QuestionController implements AutoCloseable {
         submit.setDisable(!enabled || choices.getSelectedToggle() == null);
         if (options != null) options.forEach(option -> option.setDisable(!enabled));
         if (answeringAllowed || (timer != null && timer.getStatus() == Timeline.Status.RUNNING)) {
-            long remaining = Math.max(0, deadline - System.currentTimeMillis());
+            long remaining = Math.max(0L, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
             countdown.setText("Time remaining: " + (remaining + 999) / 1000 + "s");
         }
     }

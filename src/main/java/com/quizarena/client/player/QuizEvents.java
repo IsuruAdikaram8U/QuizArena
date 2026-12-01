@@ -52,7 +52,8 @@ final class QuizEvents {
         }
         for (Object entry : entries) {
             if (!(entry instanceof Map<?, ?> fields) || !isText(fields.get("playerName"))
-                    || !inIntegerRange(fields.get("rank"), 1) || !inIntegerRange(fields.get("score"), 0)) {
+                    || !inIntegerRange(fields.get("rank"), 1)
+                    || !inIntegerRange(fields.get("score"), Integer.MIN_VALUE)) {
                 return false;
             }
         }

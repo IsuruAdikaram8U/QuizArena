@@ -20,6 +20,8 @@ public final class DataSourceFactory {
         try {
             source.setConnectTimeout(Math.toIntExact(config.connectTimeout().toMillis()));
             source.setSocketTimeout(Math.toIntExact(config.socketTimeout().toMillis()));
+            source.setServerTimezone("UTC");
+            source.setForceConnectionTimeZoneToSession(true);
         } catch (SQLException failure) {
             throw new IllegalArgumentException("Invalid MySQL data source configuration", failure);
         }

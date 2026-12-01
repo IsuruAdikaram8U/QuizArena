@@ -1,5 +1,6 @@
 package com.quizarena.client.player;
 
+import com.quizarena.client.UiTransitions;
 import com.quizarena.udp.UdpConfig;
 import com.quizarena.udp.discovery.DiscoveryClient;
 import com.quizarena.udp.discovery.DiscoveryClient.DiscoveredServer;
@@ -14,8 +15,13 @@ import javafx.scene.control.ProgressIndicator;
 import javafx.scene.control.TextField;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.function.Consumer;
@@ -48,8 +54,7 @@ public final class ConnectionController {
             @Override
             protected void updateItem(DiscoveredServer server, boolean empty) {
                 super.updateItem(server, empty);
-                setText(empty || server == null ? null
-                        : server.serverName() + "  -  " + server.host() + ":" + server.tcpPort());
+                setText(empty || server == null ? null : addressLabel(server));
             }
         });
         discoveredServers.getSelectionModel().selectedItemProperty().addListener((observable, old, server) -> {
@@ -58,6 +63,19 @@ public final class ConnectionController {
                 serverPort.setText(Integer.toString(server.tcpPort()));
             }
         });
+        discoveredServers.setOnMouseClicked(event -> {
+            if (event.getClickCount() == 2 && !connecting && discoveredServers.getSelectionModel().getSelectedItem() != null) {
+                connect();
+            }
+        });
+    }
+
+    private static String addressLabel(DiscoveredServer server) {
+        String host = server.host();
+        boolean loopback = host.startsWith("127.") || host.equals("::1") || host.equals("0:0:0:0:0:0:0:1");
+        String address = host.contains(":") ? "[" + host + "]" : host;
+        return server.serverName() + " · " + (loopback ? "Same computer" : "LAN address")
+                + " · " + address + ":" + server.tcpPort();
     }
 
     @FXML
@@ -112,16 +130,65 @@ public final class ConnectionController {
         updateDiscoveryControls();
         if (failure != null) {
             showDiscovery("LAN discovery is unavailable on this network. Enter the server IP manually.", true);
-        } else if (servers.isEmpty()) {
-            showDiscovery("No servers found. Enter the server IP manually.", false);
         } else {
-            discoveredServers.getItems().setAll(servers);
-            showDiscovery(servers.size() == 1 ? "Found 1 server. Select it, then connect."
-                    : "Found " + servers.size() + " servers. Select one, then connect.", false);
+            List<DiscoveredServer> cleaned = collapseLocalAliases(servers);
+            if (cleaned.isEmpty()) {
+                showDiscovery("No servers found. Enter the server IP manually.", false);
+            } else {
+                discoveredServers.getItems().setAll(cleaned);
+                if (cleaned.size() == 1) {
+                    discoveredServers.getSelectionModel().select(0);
+                    showDiscovery("Found 1 server and filled it in. Click Connect to join.", false);
+                } else {
+                    showDiscovery("Found " + cleaned.size() + " servers. Select one, then connect.", false);
+                }
+            }
         }
         boolean any = !discoveredServers.getItems().isEmpty();
+        boolean revealed = any && !discoveredServers.isVisible();
         discoveredServers.setManaged(any);
         discoveredServers.setVisible(any);
+        if (revealed) {
+            UiTransitions.fadeIn(discoveredServers);
+        }
+    }
+
+    /**
+     * When a server runs on this same computer, it answers on loopback and on each local adapter.
+     * Collapse duplicate replies from this machine's own IPs into the single Same computer entry.
+     */
+    private static List<DiscoveredServer> collapseLocalAliases(List<DiscoveredServer> servers) {
+        Set<Integer> loopbackPorts = new HashSet<>();
+        for (DiscoveredServer server : servers) {
+            if (isLoopbackHost(server.host())) {
+                loopbackPorts.add(server.tcpPort());
+            }
+        }
+        if (loopbackPorts.isEmpty()) {
+            return servers;
+        }
+        List<DiscoveredServer> filtered = new ArrayList<>(servers.size());
+        for (DiscoveredServer server : servers) {
+            if (!isLoopbackHost(server.host()) && loopbackPorts.contains(server.tcpPort())
+                    && isLocalMachineAddress(server.host())) {
+                continue;
+            }
+            filtered.add(server);
+        }
+        return filtered;
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        return host.startsWith("127.") || host.equals("::1") || host.equals("0:0:0:0:0:0:0:1");
+    }
+
+    private static boolean isLocalMachineAddress(String host) {
+        try {
+            InetAddress address = InetAddress.getByName(host);
+            return address.isLoopbackAddress() || NetworkInterface.getByInetAddress(address) != null;
+        } catch (IOException | RuntimeException ignored) {
+            return false;
+        }
     }
 
     void show(boolean connecting, String message, boolean error) {

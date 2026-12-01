@@ -6,8 +6,8 @@
     <Label fx:id="heading" text="Leaderboard" styleClass="section-title"/>
     <TableView fx:id="leaderboardTable" prefHeight="240" editable="false">
         <columns>
-            <TableColumn fx:id="rank" text="Rank" prefWidth="80" sortable="false"/>
-            <TableColumn fx:id="player" text="Player" prefWidth="420" sortable="false"/>
+            <TableColumn fx:id="rank" text="Rank" prefWidth="96" sortable="false"/>
+            <TableColumn fx:id="player" text="Player" prefWidth="404" sortable="false"/>
             <TableColumn fx:id="score" text="Score" prefWidth="130" sortable="false"/>
         </columns>
     </TableView>

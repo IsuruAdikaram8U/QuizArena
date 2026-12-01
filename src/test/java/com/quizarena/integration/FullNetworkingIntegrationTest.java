@@ -14,7 +14,10 @@ import com.quizarena.server.ServerConfig;
 import com.quizarena.server.ServerMain;
 import com.quizarena.udp.LanServices;
 import com.quizarena.udp.UdpConfig;
+import com.quizarena.udp.UdpMessage;
 import com.quizarena.udp.discovery.DiscoveryClient;
+import com.quizarena.udp.multicast.MulticastInterfaces;
+import com.quizarena.udp.multicast.MulticastListener;
 import com.quizarena.udp.presence.HeartbeatSender;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -25,11 +28,14 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManagerFactory;
 import javax.sql.DataSource;
+import java.io.IOException;
+import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
+import java.security.cert.Certificate;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
@@ -74,53 +80,106 @@ class FullNetworkingIntegrationTest {
         var config = ServerConfig.defaults().withBindHost(LOOPBACK).withTcpPort(0);
         var events = new LinkedBlockingQueue<ProtocolMessage>();
 
-        try (var fixture = new Fixture(source)) {
+        try (var fixture = new Fixture(source); var otherHost = new Fixture(source)) {
             fixture.seed();
-            var backend = ServerMain.assemble(config);
-            String room;
-            try (backend) {
-                backend.server().start();
-                try (var runtime = SecureHostRuntime.start(settings, backend.rooms(), backend.dispatcher());
-                     var lan = startLan(backend, runtime);
-                     var host = (SSLSocket) hostTls.getSocketFactory().createSocket();
-                     var alice = new TcpQuizClient(REQUEST_TIMEOUT, REQUEST_TIMEOUT);
-                     var bob = new TcpQuizClient(REQUEST_TIMEOUT, REQUEST_TIMEOUT);
-                     var subscription = alice.subscribe(events::add)) {
-                    assertDiscovery(backend, runtime, lan);
-                    connectHost(host, runtime.boundPort());
-                    var login = hostRequest(host, HOST_LOGIN, HOST_LOGIN_RESULT, null,
-                            Map.of("username", fixture.username, "password", fixture.password));
-                    assertEquals(Map.of("hostId", Long.toString(fixture.hostId), "username", fixture.username),
-                            login.payload());
-                    var created = hostRequest(host, CREATE_ROOM, CREATE_ROOM_RESULT, null, Map.of());
-                    room = (String) created.payload().get("roomCode");
-                    assertNotNull(room, "CREATE_ROOM did not return a room code");
-                    assertEquals(room, created.roomCode());
-                    long sessionId = Long.parseLong((String) created.payload().get("sessionId"));
+            otherHost.seed();
+            var udp = testUdpConfig();
+            var running = ServerMain.start(config, udp, settings);
+            var backend = running.gameplay();
+            try (running; var host = (SSLSocket) hostTls.getSocketFactory().createSocket();
+                 var guestHost = (SSLSocket) hostTls.getSocketFactory().createSocket();
+                 var alice = new TcpQuizClient(REQUEST_TIMEOUT, REQUEST_TIMEOUT);
+                 var bob = new TcpQuizClient(REQUEST_TIMEOUT, REQUEST_TIMEOUT);
+                 var subscription = alice.subscribe(events::add)) {
+                var runtime = running.secureHost();
+                var lan = running.lan();
+                assertDiscovery(backend, runtime, lan);
+                connectHost(host, runtime.boundPort());
+                hostRequest(host, LIST_QUIZZES, LIST_QUIZZES_RESULT, null, Map.of(), "UNAUTHORIZED");
+                hostRequest(host, GET_QUIZ_QUESTION, GET_QUIZ_QUESTION_RESULT, null, Map.of(), "UNAUTHORIZED");
+                hostRequest(host, CLOSE_ROOM, CLOSE_ROOM_RESULT, "UNAUTH", Map.of(), "UNAUTHORIZED");
+                var login = hostRequest(host, HOST_LOGIN, HOST_LOGIN_RESULT, null,
+                        Map.of("username", fixture.username, "password", fixture.password));
+                assertEquals(Map.of("hostId", Long.toString(fixture.hostId), "username", fixture.username),
+                        login.payload());
+                var created = hostRequest(host, CREATE_ROOM, CREATE_ROOM_RESULT, null, Map.of());
+                String room = created.roomCode();
+                assertNotNull(room, "CREATE_ROOM did not return a room code");
+                assertEquals(room, created.payload().get("roomCode"));
+                long sessionId = Long.parseLong((String) created.payload().get("sessionId"));
 
-                    String aliceId = join(alice, backend.server().boundPort(), room, PLAYERS.getFirst());
-                    assertEquals(List.of(player(aliceId, PLAYERS.getFirst())),
-                            expectEvent(events, room, LOBBY_UPDATED).payload().get("players"));
-                    String bobId = join(bob, backend.server().boundPort(), room, PLAYERS.getLast());
-                    assertNotEquals(aliceId, bobId);
-                    assertEquals(Set.of(player(aliceId, PLAYERS.getFirst()), player(bobId, PLAYERS.getLast())),
-                            Set.copyOf((List<?>) expectEvent(events, room, LOBBY_UPDATED).payload().get("players")));
-                    assertHeartbeat(backend, lan, room, aliceId);
+                connectHost(guestHost, runtime.boundPort());
+                hostRequest(guestHost, HOST_LOGIN, HOST_LOGIN_RESULT, null,
+                        Map.of("username", otherHost.username, "password", otherHost.password));
+                hostRequest(guestHost, CLOSE_ROOM, CLOSE_ROOM_RESULT, room, Map.of(), "UNAUTHORIZED");
+                Map<String, Object> privateQuestion = Map.of("quizId", Long.toString(fixture.quizId),
+                        "questionId", Long.toString(fixture.standardQuestionId));
+                hostRequest(guestHost, GET_QUIZ_QUESTION, GET_QUIZ_QUESTION_RESULT, null,
+                        privateQuestion, "QUESTION_NOT_FOUND");
+                var savedQuestion = hostRequest(host, GET_QUIZ_QUESTION, GET_QUIZ_QUESTION_RESULT, null,
+                        privateQuestion).payload();
+                assertEquals(Map.of("text", STANDARD_QUESTION, "options", QUESTION_OPTIONS,
+                        "correctOption", "A", "points", 100, "durationSeconds", 8), savedQuestion.get("question"));
+                var change = new HashMap<>(privateQuestion);
+                change.put("question", Map.of("text", STANDARD_QUESTION, "options", QUESTION_OPTIONS,
+                        "correctOption", "D", "points", 100, "durationSeconds", 8));
+                hostRequest(guestHost, UPDATE_QUIZ_QUESTION, UPDATE_QUIZ_QUESTION_RESULT, null,
+                        change, "QUESTION_NOT_FOUND");
+                String aliceId = join(alice, backend.server().boundPort(), room, PLAYERS.getFirst());
+                playerRequest(alice, GET_QUIZ_QUESTION, GET_QUIZ_QUESTION_RESULT, null, privateQuestion, "UNAUTHORIZED");
+                playerRequest(alice, UPDATE_QUIZ_QUESTION, UPDATE_QUIZ_QUESTION_RESULT, null, change, "UNAUTHORIZED");
+                playerRequest(alice, CREATE_QUIZ, CREATE_QUIZ_RESULT, null, Map.of(), "UNAUTHORIZED");
+                playerRequest(alice, CLOSE_ROOM, CLOSE_ROOM_RESULT, room, Map.of(), "UNAUTHORIZED");
+                assertEquals(List.of(player(aliceId, PLAYERS.getFirst())),
+                        expectEvent(events, room, LOBBY_UPDATED).payload().get("players"));
+                String bobId = join(bob, backend.server().boundPort(), room, PLAYERS.getLast());
+                assertNotEquals(aliceId, bobId);
+                assertEquals(Set.of(player(aliceId, PLAYERS.getFirst()), player(bobId, PLAYERS.getLast())),
+                        Set.copyOf((List<?>) expectEvent(events, room, LOBBY_UPDATED).payload().get("players")));
+                assertHeartbeat(backend, lan, room, aliceId);
+                hostRequest(host, START_QUIZ, START_QUIZ_RESULT, room,
+                        Map.of("quizId", Long.toString(otherHost.quizId)), "QUIZ_NOT_FOUND");
 
-                    runPoll(host, alice, bob, events, room);
+                var announcements = new LinkedBlockingQueue<UdpMessage>();
+                assertTrue(lan.multicastAvailable(), "A multicast-capable interface is needed for this release test");
+                try (var listener = MulticastListener.join(InetAddress.getByName(udp.multicastGroup()),
+                        udp.multicastPort(), MulticastInterfaces.forReceiving(udp.multicastInterface()), room,
+                        announcements::add)) {
+                    runPoll(host, alice, bob, events, room, backend.server().boundPort());
                     var standings = runQuiz(host, alice, bob, events, room, fixture, aliceId, bobId);
-                    fixture.verifyCommitted(sessionId, room, standings);
 
                     playerRequest(bob, LEAVE_ROOM, LEAVE_ROOM_RESULT, room, Map.of(), null);
                     bob.disconnect();
                     assertFalse(bob.isConnected());
                     assertEquals(List.of(player(aliceId, PLAYERS.getFirst())),
                             expectEvent(events, room, LOBBY_UPDATED).payload().get("players"));
-                    playerRequest(alice, LEAVE_ROOM, LEAVE_ROOM_RESULT, room, Map.of(), null);
-                    alice.disconnect();
-                    assertFalse(alice.isConnected());
+                    hostRequest(host, CLOSE_ROOM, CLOSE_ROOM_RESULT, room, Map.of());
+                    expectEvent(events, room, ROOM_CLOSED);
+                    assertTrue(alice.isConnected(), "Closing a room keeps the player TCP session available for rejoin");
+                    assertFalse(backend.rooms().isOpen(room));
+                    fixture.verifyCommitted(sessionId, room, standings);
+                    assertAnnouncements(announcements, room);
                 }
-                assertFalse(backend.rooms().isOpen(room), "Secure runtime must close its room on shutdown");
+
+                playerRequest(alice, JOIN_ROOM, JOIN_ROOM_RESULT, room,
+                        Map.of("playerName", PLAYERS.getFirst()), "ROOM_CLOSED");
+                var next = hostRequest(host, CREATE_ROOM, CREATE_ROOM_RESULT, null, Map.of());
+                String nextRoom = next.roomCode();
+                assertNotEquals(room, nextRoom);
+                long nextSession = Long.parseLong((String) next.payload().get("sessionId"));
+                var rejoined = playerRequest(alice, JOIN_ROOM, JOIN_ROOM_RESULT, nextRoom,
+                        Map.of("playerName", PLAYERS.getFirst()), null);
+                assertNotEquals(aliceId, rejoined.payload().get("playerId"));
+                expectEvent(events, nextRoom, LOBBY_UPDATED);
+                hostRequest(host, START_QUIZ, START_QUIZ_RESULT, nextRoom,
+                        Map.of("quizId", Long.toString(fixture.quizId)));
+                expectEvent(events, nextRoom, QUESTION_STARTED);
+                hostRequest(host, CLOSE_ROOM, CLOSE_ROOM_RESULT, nextRoom, Map.of());
+                expectEvent(events, nextRoom, ROOM_CLOSED);
+                fixture.verifyClosed(nextSession);
+                runBuzzerPenalty(host, alice, events, fixture);
+                alice.disconnect();
+                assertFalse(alice.isConnected());
             }
             assertEquals(0, backend.server().connectionCount());
             assertEquals(1L, backend.events().count(NetworkEvent.Kind.SERVER_STOPPED));
@@ -128,7 +187,7 @@ class FullNetworkingIntegrationTest {
     }
 
     private static void runPoll(SSLSocket host, TcpQuizClient alice, TcpQuizClient bob,
-                                LinkedBlockingQueue<ProtocolMessage> events, String room) throws Exception {
+                                LinkedBlockingQueue<ProtocolMessage> events, String room, int port) throws Exception {
         String question = "Which label do you prefer?";
         var options = Map.of("A", "Alpha", "B", "Beta");
         var started = hostRequest(host, START_POLL, START_POLL_RESULT, room,
@@ -141,11 +200,26 @@ class FullNetworkingIntegrationTest {
         assertPollCounts(expectEvent(events, room, POLL_RESULTS), pollId, 1, 0);
         playerRequest(alice, SUBMIT_VOTE, SUBMIT_VOTE_RESULT, room,
                 Map.of("pollId", pollId, "optionId", "B"), "ALREADY_VOTED");
+        var lateEvents = new LinkedBlockingQueue<ProtocolMessage>();
+        try (var late = new TcpQuizClient(REQUEST_TIMEOUT, REQUEST_TIMEOUT);
+             var subscription = late.subscribe(lateEvents::add)) {
+            join(late, port, room, "Late player");
+            expectEvent(events, room, LOBBY_UPDATED);
+            expectEvent(lateEvents, room, LOBBY_UPDATED);
+            var replay = expectEvent(lateEvents, room, POLL_STARTED);
+            assertEquals(question, replay.payload().get("question"));
+            assertEquals(options, replay.payload().get("options"));
+            assertPollCounts(replay, pollId, 1, 0);
+            assertVote(late, room, pollId, "B");
+            assertPollCounts(expectEvent(events, room, POLL_RESULTS), pollId, 1, 1);
+            playerRequest(late, LEAVE_ROOM, LEAVE_ROOM_RESULT, room, Map.of(), null);
+            expectEvent(events, room, LOBBY_UPDATED);
+        }
         assertVote(bob, room, pollId, "B");
-        assertPollCounts(expectEvent(events, room, POLL_RESULTS), pollId, 1, 1);
+        assertPollCounts(expectEvent(events, room, POLL_RESULTS), pollId, 1, 2);
         assertPollCounts(hostRequest(host, CLOSE_POLL, CLOSE_POLL_RESULT, room, Map.of("pollId", pollId)),
-                pollId, 1, 1);
-        assertPollCounts(expectEvent(events, room, POLL_CLOSED), pollId, 1, 1);
+                pollId, 1, 2);
+        assertPollCounts(expectEvent(events, room, POLL_CLOSED), pollId, 1, 2);
     }
 
     private static void assertVote(TcpQuizClient client, String room, String pollId, String option) throws Exception {
@@ -191,7 +265,7 @@ class FullNetworkingIntegrationTest {
         assertAnswer(alice, room, buzzer, "D");
         assertQuestionEnd(expectEvent(events, room, QUESTION_ENDED), buzzer, "D", "ANSWERED");
 
-        var finalBoard = List.of(new Standing(aliceId, PLAYERS.getFirst(), 150, 2, 2, 1), standardBoard.getLast());
+        var finalBoard = List.of(new Standing(aliceId, PLAYERS.getFirst(), 220, 2, 2, 1), standardBoard.getLast());
         assertLeaderboard(expectEvent(events, room, LEADERBOARD_UPDATED), finalBoard);
         assertLeaderboard(playerRequest(alice, GET_LEADERBOARD, LEADERBOARD_RESULT, room, Map.of(), null), finalBoard);
         var finished = hostRequest(host, FINISH_QUIZ, FINISH_QUIZ_RESULT, room, Map.of());
@@ -201,6 +275,40 @@ class FullNetworkingIntegrationTest {
         assertEquals(quizId, finishedEvent.payload().get("quizId"));
         assertLeaderboard(finishedEvent, finalBoard);
         return finalBoard;
+    }
+
+    private static void runBuzzerPenalty(SSLSocket host, TcpQuizClient player,
+                                         LinkedBlockingQueue<ProtocolMessage> events, Fixture fixture) throws Exception {
+        var created = hostRequest(host, CREATE_ROOM, CREATE_ROOM_RESULT, null, Map.of());
+        String room = created.roomCode();
+        long sessionId = Long.parseLong((String) created.payload().get("sessionId"));
+        var joined = playerRequest(player, JOIN_ROOM, JOIN_ROOM_RESULT, room,
+                Map.of("playerName", PLAYERS.getFirst()), null);
+        String playerId = (String) joined.payload().get("playerId");
+        expectEvent(events, room, LOBBY_UPDATED);
+        hostRequest(host, START_QUIZ, START_QUIZ_RESULT, room,
+                Map.of("quizId", Long.toString(fixture.quizId), "buzzerQuestionId", Long.toString(fixture.buzzerQuestionId)));
+        expectEvent(events, room, QUESTION_STARTED);
+        expectEvent(events, room, QUESTION_ENDED);
+        assertLeaderboard(expectEvent(events, room, LEADERBOARD_UPDATED),
+                List.of(new Standing(playerId, PLAYERS.getFirst(), 0, 0, 0, 1)));
+
+        hostRequest(host, OPEN_BUZZER, OPEN_BUZZER_RESULT, room,
+                Map.of("buzzDurationSeconds", 10, "answerDurationSeconds", 10));
+        var buzzer = question(expectEvent(events, room, BUZZER_OPENED), Long.toString(fixture.buzzerQuestionId),
+                BUZZER_QUESTION, "BUZZER");
+        playerRequest(player, SUBMIT_ANSWER, SUBMIT_ANSWER_RESULT, room, answer(buzzer, "A"), "QUESTION_CLOSED");
+        playerRequest(player, PRESS_BUZZER, PRESS_BUZZER_RESULT, room, buzzer, null);
+        assertEquals(playerId, expectEvent(events, room, BUZZER_WINNER).payload().get("playerId"));
+        assertAnswer(player, room, buzzer, "A");
+        assertQuestionEnd(expectEvent(events, room, QUESTION_ENDED), buzzer, "D", "ANSWERED");
+        var standings = List.of(new Standing(playerId, PLAYERS.getFirst(), -20, 0, 1, 1));
+        assertLeaderboard(expectEvent(events, room, LEADERBOARD_UPDATED), standings);
+        assertEquals(Boolean.TRUE, hostRequest(host, FINISH_QUIZ, FINISH_QUIZ_RESULT, room, Map.of()).payload().get("persisted"));
+        assertLeaderboard(expectEvent(events, room, QUIZ_FINISHED), standings);
+        hostRequest(host, CLOSE_ROOM, CLOSE_ROOM_RESULT, room, Map.of());
+        expectEvent(events, room, ROOM_CLOSED);
+        fixture.verifyCommitted(sessionId, room, standings);
     }
 
     private static Map<String, Object> question(ProtocolMessage event, String id, String text, String mode) {
@@ -231,7 +339,7 @@ class FullNetworkingIntegrationTest {
                 "correctOptionId", correct, "reason", reason), event.payload());
     }
 
-    private record Standing(String playerId, String name, int score, int correct, int answered, int rank) {
+    record Standing(String playerId, String name, int score, int correct, int answered, int rank) {
         Map<String, Object> publicEntry() {
             return Map.of("playerId", playerId, "playerName", name, "score", score, "rank", rank);
         }
@@ -242,7 +350,7 @@ class FullNetworkingIntegrationTest {
                 message.type());
     }
 
-    private static String join(TcpQuizClient player, int port, String room, String name) throws Exception {
+    static String join(TcpQuizClient player, int port, String room, String name) throws Exception {
         player.connect(LOOPBACK, port).get(10, SECONDS);
         var joined = playerRequest(player, JOIN_ROOM, JOIN_ROOM_RESULT, room, Map.of("playerName", name), null);
         assertEquals(name, joined.payload().get("playerName"));
@@ -255,7 +363,7 @@ class FullNetworkingIntegrationTest {
         return Map.of("playerId", id, "playerName", name);
     }
 
-    private static ProtocolMessage expectEvent(LinkedBlockingQueue<ProtocolMessage> events, String room, String type)
+    static ProtocolMessage expectEvent(LinkedBlockingQueue<ProtocolMessage> events, String room, String type)
             throws InterruptedException {
         var event = events.poll(15, SECONDS);
         assertNotNull(event, "Timed out waiting for TCP event " + type);
@@ -266,7 +374,7 @@ class FullNetworkingIntegrationTest {
         return event;
     }
 
-    private static ProtocolMessage playerRequest(TcpQuizClient client, String type, String result,
+    static ProtocolMessage playerRequest(TcpQuizClient client, String type, String result,
                                                   String room, Map<String, Object> payload, String error)
             throws Exception {
         var request = request(type, room, payload);
@@ -275,12 +383,17 @@ class FullNetworkingIntegrationTest {
 
     private static ProtocolMessage hostRequest(SSLSocket socket, String type, String result,
                                                 String room, Map<String, Object> payload) throws Exception {
+        return hostRequest(socket, type, result, room, payload, null);
+    }
+
+    private static ProtocolMessage hostRequest(SSLSocket socket, String type, String result,
+                                                String room, Map<String, Object> payload, String error) throws Exception {
         var request = request(type, room, payload);
         socket.getOutputStream().write(MessageCodec.encodeLine(request));
         socket.getOutputStream().flush();
         byte[] reply = new TlsFrameReader(socket.getInputStream()).nextFrame();
         assertNotNull(reply, "TLS connection closed while waiting for " + result);
-        return assertReply(MessageCodec.decodeJson(reply), request, result, null);
+        return assertReply(MessageCodec.decodeJson(reply), request, result, error);
     }
 
     private static ProtocolMessage request(String type, String room, Map<String, Object> payload) {
@@ -296,11 +409,22 @@ class FullNetworkingIntegrationTest {
         return reply;
     }
 
-    private static LanServices startLan(ServerMain.Services backend, SecureHostRuntime runtime) {
+    static UdpConfig testUdpConfig() throws IOException {
         var udp = UdpConfig.defaults();
-        var config = new UdpConfig(0, 0, udp.multicastGroup(), udp.multicastPort(), udp.multicastInterface(),
-                runtime.boundPort(), udp.heartbeatInterval(), udp.heartbeatStaleAfter());
-        return LanServices.start(config, backend.server().boundPort(), backend.rooms(), backend.events());
+        try (var port = new DatagramSocket(0)) {
+            return new UdpConfig(0, 0, udp.multicastGroup(), port.getLocalPort(), udp.multicastInterface(),
+                    0, udp.heartbeatInterval(), udp.heartbeatStaleAfter());
+        }
+    }
+
+    private static void assertAnnouncements(LinkedBlockingQueue<UdpMessage> announcements, String room)
+            throws InterruptedException {
+        for (String text : List.of("A live poll is open. Vote now!", "The live poll has closed.",
+                "A new question has started.", "Buzzer round is open!",
+                "The quiz has finished. Check the final leaderboard.", "The host closed the room.")) {
+            assertEquals(UdpMessage.announcement(room, text), announcements.poll(5, SECONDS));
+        }
+        assertTrue(announcements.isEmpty(), "Only selected phases should be announced");
     }
 
     private static void assertDiscovery(ServerMain.Services backend, SecureHostRuntime runtime, LanServices lan)
@@ -327,11 +451,24 @@ class FullNetworkingIntegrationTest {
     }
 
     private static SSLContext createClientTlsContext(Path keyStore, String password) throws Exception {
+        createKeyStore(keyStore, password);
+
+        var trust = KeyStore.getInstance("PKCS12");
+        trust.load(null, null);
+        trust.setCertificateEntry("loopback", certificate(keyStore, password));
+        var manager = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        manager.init(trust);
+        var context = SSLContext.getInstance("TLSv1.3");
+        context.init(null, manager.getTrustManagers(), null);
+        return context;
+    }
+
+    static void createKeyStore(Path keyStore, String password) throws Exception {
         String executable = System.getProperty("os.name").startsWith("Windows") ? "keytool.exe" : "keytool";
         var keytool = Path.of(System.getProperty("java.home"), "bin", executable);
         String passwordVariable = "QUIZ_E2E_KEYTOOL_PASSWORD";
         var builder = new ProcessBuilder(keytool.toString(), "-genkeypair", "-alias", "loopback",
-                "-keyalg", "RSA", "-keysize", "2048", "-validity", "2", "-dname", "CN=localhost",
+                "-keyalg", "RSA", "-keysize", "2048", "-validity", "2", "-dname", "CN=quizarena-e2e.invalid",
                 "-ext", "SAN=ip:" + LOOPBACK, "-storetype", "PKCS12", "-keystore", keyStore.toString(),
                 "-storepass:env", passwordVariable, "-noprompt")
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD);
@@ -343,7 +480,9 @@ class FullNetworkingIntegrationTest {
         } finally {
             if (process.isAlive()) process.destroyForcibly();
         }
+    }
 
+    static Certificate certificate(Path keyStore, String password) throws Exception {
         var identity = KeyStore.getInstance("PKCS12");
         char[] characters = password.toCharArray();
         try (var file = Files.newInputStream(keyStore)) {
@@ -351,14 +490,7 @@ class FullNetworkingIntegrationTest {
         } finally {
             Arrays.fill(characters, '\0');
         }
-        var trust = KeyStore.getInstance("PKCS12");
-        trust.load(null, null);
-        trust.setCertificateEntry("loopback", identity.getCertificate("loopback"));
-        var manager = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-        manager.init(trust);
-        var context = SSLContext.getInstance("TLSv1.3");
-        context.init(null, manager.getTrustManagers(), null);
-        return context;
+        return identity.getCertificate("loopback");
     }
 
     private static void connectHost(SSLSocket host, int port) throws Exception {
@@ -372,7 +504,7 @@ class FullNetworkingIntegrationTest {
         assertEquals("TLSv1.3", host.getSession().getProtocol());
     }
 
-    private static Map<String, String> databaseSettings() {
+    static Map<String, String> databaseSettings() {
         String url = System.getenv("QUIZ_E2E_DB_URL");
         assertTrue(url.matches("jdbc:mysql://(?:127\\.0\\.0\\.1|localhost)(?::[0-9]{1,5})?/quizarena_e2e(?:_[a-z0-9_]+)?"),
                 "Use a local disposable quizarena_e2e database and a JDBC URL without options or credentials");
@@ -389,7 +521,7 @@ class FullNetworkingIntegrationTest {
         return value;
     }
 
-    private static final class Fixture implements AutoCloseable {
+    static final class Fixture implements AutoCloseable {
         final DataSource source;
         final String username = "e2e-" + UUID.randomUUID();
         final String password = UUID.randomUUID().toString();
@@ -403,6 +535,16 @@ class FullNetworkingIntegrationTest {
         }
 
         void seed() throws SQLException {
+            provisionHost();
+            try (var connection = source.getConnection()) {
+                quizId = insert(connection, "INSERT INTO quizzes (title, category, created_by) VALUES (?, ?, ?)",
+                        "QuizArena network fixture", "integration", hostId);
+                standardQuestionId = insertQuestion(connection, 1, STANDARD_QUESTION, "A");
+                buzzerQuestionId = insertQuestion(connection, 2, BUZZER_QUESTION, "D");
+            }
+        }
+
+        void provisionHost() throws SQLException {
             try (var connection = source.getConnection()) {
                 assertTrue(connection.getCatalog().matches("quizarena_e2e(?:_[a-z0-9_]+)?"),
                         "Connected database must be dedicated to the full networking test");
@@ -412,14 +554,10 @@ class FullNetworkingIntegrationTest {
                 } finally {
                     Arrays.fill(characters, '\0');
                 }
-                quizId = insert(connection, "INSERT INTO quizzes (title, category, created_by) VALUES (?, ?, ?)",
-                        "QuizArena network fixture", "integration", hostId);
-                standardQuestionId = insertQuestion(connection, 1, STANDARD_QUESTION, "A");
-                buzzerQuestionId = insertQuestion(connection, 2, BUZZER_QUESTION, "D");
             }
         }
 
-        private long insertQuestion(Connection connection, int order, String text, String correct) throws SQLException {
+        long insertQuestion(Connection connection, int order, String text, String correct) throws SQLException {
             return insert(connection, """
                     INSERT INTO questions (quiz_id, question_order, question_text,
                         option_a, option_b, option_c, option_d, correct_option, points, duration_seconds)
@@ -462,11 +600,24 @@ class FullNetworkingIntegrationTest {
             }
         }
 
+        void verifyClosed(long sessionId) throws SQLException {
+            try (var connection = source.getConnection();
+                 var query = prepare(connection, """
+                         SELECT status, (SELECT COUNT(*) FROM quiz_results WHERE session_id = quiz_sessions.id) AS results
+                         FROM quiz_sessions WHERE id = ?
+                         """, sessionId); var rows = query.executeQuery()) {
+                assertTrue(rows.next(), "An abandoned game should keep its session history");
+                assertEquals("CLOSED", rows.getString("status"));
+                assertEquals(0, rows.getInt("results"));
+            }
+        }
+
         @Override public void close() throws SQLException {
             if (hostId == 0) return;
             // Test sessions and quizzes are scoped to the generated host; the schema cascades to results/questions.
             try (var connection = source.getConnection()) {
                 for (var sql : List.of("DELETE FROM quiz_sessions WHERE host_id = ?",
+                        "DELETE FROM question_bank WHERE created_by = ?",
                         "DELETE FROM quizzes WHERE created_by = ?", "DELETE FROM hosts WHERE id = ?")) {
                     try (var statement = prepare(connection, sql, hostId)) {
                         statement.executeUpdate();

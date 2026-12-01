@@ -30,10 +30,22 @@ import static com.quizarena.protocol.MessageTypes.*;
  * exclude an active poll before invoking them. They are never exposed by the TCP handler.
  */
 public final class QuizService implements AutoCloseable {
+    public record ActivitySnapshot(
+            QuizState state,
+            boolean hasLiveQuestions,
+            long remainingMs,
+            int answeredCount,
+            int participantCount,
+            String buzzerWinnerName,
+            List<Map<String, Object>> leaderboard
+    ) {}
+
     private static final System.Logger LOG = System.getLogger(QuizService.class.getName());
+    private static final int DEFAULT_MAX_PLAYERS = 32;
     private final Object lock = new Object();
     private final String roomCode;
     private final long sessionId;
+    private final int maxPlayers;
     private final PlayerDirectory players;
     private final GameEventSink events;
     private final QuizDao quizzes;
@@ -47,6 +59,7 @@ public final class QuizService implements AutoCloseable {
     private final Set<String> participants = new HashSet<>();
     private QuizState state = QuizState.LOBBY;
     private Quiz quiz;
+    private boolean liveQuestions;
     private List<Question> standardQuestions = List.of();
     private List<ScoreService.Entry> revealedScores = List.of();
     private Question current;
@@ -54,6 +67,7 @@ public final class QuizService implements AutoCloseable {
     private boolean buzzerUsed;
     private int questionIndex;
     private String roundId;
+    private String buzzerWinnerName = "";
     private long deadlineNanos;
     private long deadlineEpochMs;
     private long timerGeneration;
@@ -64,18 +78,34 @@ public final class QuizService implements AutoCloseable {
 
     public QuizService(String roomCode, long sessionId, PlayerDirectory players,
                        GameEventSink events, QuizDao quizzes, ResultDao results) {
-        this(roomCode, sessionId, players, events, quizzes, results,
+        this(roomCode, sessionId, DEFAULT_MAX_PLAYERS, players, events, quizzes, results,
+                QuizClock.system(), QuestionScheduler.system(), newWorkers());
+    }
+
+    public QuizService(String roomCode, long sessionId, int maxPlayers, PlayerDirectory players,
+                       GameEventSink events, QuizDao quizzes, ResultDao results) {
+        this(roomCode, sessionId, maxPlayers, players, events, quizzes, results,
                 QuizClock.system(), QuestionScheduler.system(), newWorkers());
     }
 
     QuizService(String roomCode, long sessionId, PlayerDirectory players,
                 GameEventSink events, QuizDao quizzes, ResultDao results,
                 QuizClock clock, QuestionScheduler scheduler, ExecutorService workers) {
+        this(roomCode, sessionId, DEFAULT_MAX_PLAYERS, players, events, quizzes, results, clock, scheduler, workers);
+    }
+
+    QuizService(String roomCode, long sessionId, int maxPlayers, PlayerDirectory players,
+                GameEventSink events, QuizDao quizzes, ResultDao results,
+                QuizClock clock, QuestionScheduler scheduler, ExecutorService workers) {
         if (roomCode == null || roomCode.isBlank() || sessionId <= 0) {
             throw new IllegalArgumentException("Room and existing database session ID are required");
         }
+        if (maxPlayers <= 0) {
+            throw new IllegalArgumentException("maxPlayers must be positive");
+        }
         this.roomCode = roomCode;
         this.sessionId = sessionId;
+        this.maxPlayers = maxPlayers;
         this.players = Objects.requireNonNull(players);
         this.events = Objects.requireNonNull(events);
         this.quizzes = Objects.requireNonNull(quizzes);
@@ -95,6 +125,117 @@ public final class QuizService implements AutoCloseable {
 
     public String roomCode() { return roomCode; }
     public QuizState state() { synchronized (lock) { return state; } }
+    public boolean hasLiveQuestions() { synchronized (lock) { return liveQuestions; } }
+
+    public List<ScoreService.Entry> currentScores() {
+        synchronized (lock) {
+            return scores.snapshot();
+        }
+    }
+
+    public void seedScores(List<ScoreService.Entry> existing) {
+        synchronized (lock) {
+            if (state != QuizState.LOBBY) {
+                throw new IllegalStateException("Scores can only be seeded in LOBBY");
+            }
+            scores.seed(existing);
+            revealedScores = scores.snapshot();
+        }
+    }
+
+    /** Host-facing live snapshot of room quiz state, timer, answer progress, and leaderboard. */
+    public ActivitySnapshot activitySnapshot() {
+        synchronized (lock) {
+            expireIfDue();
+            long remainingMs = roundOpen()
+                    ? Math.max(0L, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - clock.nanoTime()))
+                    : 0L;
+            int activeParticipants = (int) players.players(roomCode).stream()
+                    .filter(p -> participants.contains(p.id()))
+                    .count();
+            String winner = state == QuizState.BUZZER_AWAITING_ANSWER ? buzzerWinnerName : "";
+            return new ActivitySnapshot(state, liveQuestions, remainingMs, answered.size(),
+                    activeParticipants, winner, publicEntries(revealedScores));
+        }
+    }
+
+    /** Ends an active question or buzzer round immediately at the host's request. */
+    public CompletableFuture<Void> endCurrentRound() {
+        return locked(() -> {
+            expireIfDue();
+            if (!roundOpen()) {
+                throw new QuizException("BAD_REQUEST", "No question is currently open.");
+            }
+            endQuestion("HOST_ENDED");
+            return null;
+        });
+    }
+
+    /** Called when a player leaves, disconnects, or is kicked from the room. */
+    public void onPlayerLeft(String playerId) {
+        if (playerId == null || playerId.isBlank()) return;
+        synchronized (lock) {
+            if (state == QuizState.CLOSED || !roundOpen()) return;
+            expireIfDue();
+            if (!roundOpen()) return;
+            if (state == QuizState.BUZZER_AWAITING_ANSWER && playerId.equals(buzzer.winner())) {
+                endQuestion("BUZZER_WINNER_LEFT");
+                return;
+            }
+            if (state == QuizState.QUESTION_OPEN && liveQuestions) {
+                var remaining = players.players(roomCode).stream()
+                        .filter(p -> participants.contains(p.id()))
+                        .toList();
+                if (remaining.isEmpty()) {
+                    endQuestion("NO_PLAYERS");
+                } else if (remaining.stream().allMatch(p -> answered.contains(p.id()))) {
+                    endQuestion("ANSWERED");
+                }
+            }
+        }
+    }
+
+    public CompletableFuture<Void> sendQuestion(QuizDraft.QuestionDraft draft, boolean withBuzzer) {
+        return async(() -> {
+            if (withBuzzer) results.requireSignedScores();
+            var question = new Question(UUID.randomUUID().toString(), draft.text(), draft.options(),
+                    draft.correctOption(), draft.points(), Duration.ofSeconds(draft.durationSeconds()));
+            String eventType = withBuzzer ? BUZZER_OPENED : QUESTION_STARTED;
+            String mode = withBuzzer ? "BUZZER" : "STANDARD";
+            String id = UUID.randomUUID().toString();
+            MessageCodec.encodeLine(new ProtocolMessage(eventType, null, roomCode, null, null,
+                    questionPayload(question, id, mode, Long.MAX_VALUE, question.duration().toMillis())));
+            synchronized (lock) {
+                ensureOpen();
+                expireIfDue();
+                requireUnfrozen();
+                if (state != QuizState.LOBBY && !(liveQuestions && state == QuizState.QUESTION_REVIEW)) {
+                    throw new QuizException("BAD_REQUEST", "Wait for the current question to end.");
+                }
+                var roster = players.players(roomCode);
+                if (roster.isEmpty()) throw new QuizException("BAD_REQUEST", "Wait for a student to join the room.");
+                for (var player : roster) {
+                    if (participants.add(player.id())) scores.register(player);
+                }
+                if (!liveQuestions) startedAt = Instant.ofEpochMilli(clock.epochMillis());
+                liveQuestions = true;
+                current = question;
+                roundId = id;
+                buzzerWinnerName = "";
+                answered.clear();
+                if (withBuzzer) {
+                    buzzer.reset();
+                    buzzerAnswerWindow = question.duration();
+                    state = QuizState.BUZZER_OPEN;
+                } else {
+                    state = QuizState.QUESTION_OPEN;
+                }
+                arm(question.duration());
+                emit(eventType, questionPayload(question, id, mode, deadlineEpochMs, question.duration().toMillis()));
+            }
+            return null;
+        });
+    }
 
     public CompletableFuture<Void> startQuiz(String quizId) { return startQuiz(quizId, null); }
 
@@ -115,18 +256,18 @@ public final class QuizService implements AutoCloseable {
                 Question reserved = reservedBuzzerQuestionId == null ? null : loaded.questions().stream()
                         .filter(q -> q.id().equals(reservedBuzzerQuestionId)).findFirst()
                         .orElseThrow(() -> new QuizException("BAD_REQUEST", "Unknown buzzer question"));
-                if (normal.isEmpty()) throw new QuizException("BAD_REQUEST", "A standard question is required");
+                if (reserved != null) results.requireSignedScores();
                 // Validate public frame sizes before changing gameplay state.
                 for (Question question : loaded.questions()) {
                     MessageCodec.encodeLine(new ProtocolMessage(QUESTION_STARTED, null, roomCode,
                             null, null, questionPayload(question, "00000000-0000-0000-0000-000000000000",
-                            "STANDARD", Long.MAX_VALUE)));
+                            "STANDARD", Long.MAX_VALUE, question.duration().toMillis())));
                 }
                 synchronized (lock) {
                     requireState(QuizState.LOADING);
                     var roster = List.copyOf(players.players(roomCode));
-                    if (roster.isEmpty() || roster.size() > 10) {
-                        throw new QuizException("BAD_REQUEST", "A quiz requires 1-10 players");
+                    if (roster.isEmpty() || roster.size() > maxPlayers) {
+                        throw new QuizException("BAD_REQUEST", "A quiz requires 1-" + maxPlayers + " players");
                     }
                     var ids = new HashSet<String>();
                     for (var player : roster) {
@@ -138,8 +279,13 @@ public final class QuizService implements AutoCloseable {
                     roster.forEach(p -> { scores.register(p); participants.add(p.id()); });
                     revealedScores = scores.snapshot();
                     startedAt = Instant.ofEpochMilli(clock.epochMillis());
-                    questionIndex = 0;
-                    openQuestion();
+                    if (standardQuestions.isEmpty()) {
+                        questionIndex = -1;
+                        state = QuizState.BUZZER_READY;
+                    } else {
+                        questionIndex = 0;
+                        openQuestion();
+                    }
                 }
                 return null;
             } catch (Exception failure) {
@@ -156,6 +302,7 @@ public final class QuizService implements AutoCloseable {
             expireIfDue();
             requireState(QuizState.QUESTION_REVIEW);
             requireUnfrozen();
+            if (liveQuestions) throw new QuizException("BAD_REQUEST", "Send a new question from the room.");
             if (questionIndex + 1 >= standardQuestions.size()) {
                 throw new QuizException("BAD_REQUEST", "No more standard questions; finish the quiz");
             }
@@ -168,7 +315,7 @@ public final class QuizService implements AutoCloseable {
     public CompletableFuture<Void> openBuzzer(Duration buzzWindow, Duration answerWindow) {
         return locked(() -> {
             expireIfDue();
-            requireState(QuizState.QUESTION_REVIEW);
+            if (state != QuizState.BUZZER_READY) requireState(QuizState.QUESTION_REVIEW);
             requireUnfrozen();
             validateWindow(buzzWindow);
             validateWindow(answerWindow);
@@ -177,13 +324,14 @@ public final class QuizService implements AutoCloseable {
             }
             current = buzzerQuestion;
             roundId = UUID.randomUUID().toString();
+            buzzerWinnerName = "";
             answered.clear();
             buzzer.reset();
             buzzerUsed = true;
             buzzerAnswerWindow = answerWindow;
             state = QuizState.BUZZER_OPEN;
             arm(buzzWindow);
-            emit(BUZZER_OPENED, questionPayload(current, roundId, "BUZZER", deadlineEpochMs));
+            emit(BUZZER_OPENED, questionPayload(current, roundId, "BUZZER", deadlineEpochMs, buzzWindow.toMillis()));
             return null;
         });
     }
@@ -205,8 +353,15 @@ public final class QuizService implements AutoCloseable {
                 throw new QuizException("ANSWER_ALREADY_SUBMITTED", "Answer already submitted");
             }
             boolean buzzerAnswer = state == QuizState.BUZZER_AWAITING_ANSWER;
-            scores.record(playerId, current.correctOption().equals(optionId), buzzerAnswer ? 50 : current.points());
-            if (buzzerAnswer) endQuestion("ANSWERED");
+            boolean correct = current.correctOption().equals(optionId);
+            if (buzzerAnswer) {
+                scores.recordBuzzer(playerId, correct, current.points());
+                endQuestion("ANSWERED");
+            } else {
+                scores.record(playerId, correct, current.points());
+                if (liveQuestions && players.players(roomCode).stream().filter(p -> participants.contains(p.id()))
+                        .allMatch(p -> answered.contains(p.id()))) endQuestion("ANSWERED");
+            }
             // No correctness, points or option echo while a normal question remains open.
             return Map.of("accepted", true, "questionId", questionId, "roundId", submittedRoundId);
         });
@@ -220,10 +375,12 @@ public final class QuizService implements AutoCloseable {
             if (state != QuizState.BUZZER_OPEN) throw new QuizException("BUZZER_CLOSED", "Buzzer is closed");
             requireRound(questionId, submittedRoundId);
             if (!buzzer.tryWin(playerId)) throw new QuizException("BUZZER_CLOSED", "Winner already selected");
+            buzzerWinnerName = players.find(roomCode, playerId).map(PlayerDirectory.Player::name).orElse("");
             state = QuizState.BUZZER_AWAITING_ANSWER;
             arm(buzzerAnswerWindow);
             emit(BUZZER_WINNER, Map.of("questionId", current.id(), "roundId", roundId,
-                    "playerId", playerId, "deadlineEpochMs", deadlineEpochMs));
+                    "playerId", playerId, "playerName", buzzerWinnerName,
+                    "deadlineEpochMs", deadlineEpochMs, "remainingMs", buzzerAnswerWindow.toMillis()));
             return Map.of("winner", true, "questionId", current.id(), "roundId", roundId);
         });
     }
@@ -245,11 +402,11 @@ public final class QuizService implements AutoCloseable {
                 expireIfDue();
                 if (state == QuizState.FINISHED) return finalSnapshot;
                 requireState(QuizState.QUESTION_REVIEW);
-                if (questionIndex != standardQuestions.size() - 1) {
+                if (!liveQuestions && questionIndex != standardQuestions.size() - 1) {
                     throw new QuizException("BAD_REQUEST", "Complete all standard questions first");
                 }
                 if (finalSnapshot == null) {
-                    finalSnapshot = new ResultSnapshot(sessionId, roomCode, quiz.id(), startedAt,
+                    finalSnapshot = new ResultSnapshot(sessionId, roomCode, liveQuestions ? null : quiz.id(), startedAt,
                             Instant.ofEpochMilli(Math.max(startedAt.toEpochMilli(), clock.epochMillis())),
                             scores.snapshot());
                 }
@@ -261,8 +418,11 @@ public final class QuizService implements AutoCloseable {
                 synchronized (lock) {
                     if (state != QuizState.CLOSED) {
                         state = QuizState.FINISHED;
-                        emit(QUIZ_FINISHED, Map.of("quizId", quiz.id(), "persisted", true,
-                                "entries", publicEntries(snapshot.entries())));
+                        var payload = new java.util.HashMap<String, Object>();
+                        if (snapshot.quizId() != null) payload.put("quizId", snapshot.quizId());
+                        payload.put("persisted", true);
+                        payload.put("entries", publicEntries(snapshot.entries()));
+                        emit(QUIZ_FINISHED, payload);
                     }
                 }
                 return snapshot;
@@ -278,15 +438,18 @@ public final class QuizService implements AutoCloseable {
     private void openQuestion() {
         current = standardQuestions.get(questionIndex);
         answered.clear();
+        buzzerWinnerName = "";
         roundId = UUID.randomUUID().toString();
         state = QuizState.QUESTION_OPEN;
         arm(current.duration());
-        emit(QUESTION_STARTED, questionPayload(current, roundId, "STANDARD", deadlineEpochMs));
+        emit(QUESTION_STARTED, questionPayload(current, roundId, "STANDARD", deadlineEpochMs,
+                current.duration().toMillis()));
     }
 
-    private Map<String, Object> questionPayload(Question q, String id, String mode, long deadline) {
+    private Map<String, Object> questionPayload(Question q, String id, String mode, long deadline, long remainingMs) {
         return Map.of("questionId", q.id(), "roundId", id, "mode", mode,
-                "text", q.text(), "options", q.options(), "deadlineEpochMs", deadline);
+                "text", q.text(), "options", q.options(),
+                "deadlineEpochMs", deadline, "remainingMs", remainingMs);
     }
 
     private void arm(Duration duration) {
@@ -328,6 +491,7 @@ public final class QuizService implements AutoCloseable {
 
     private void endQuestion(String reason) {
         cancelTimer();
+        buzzerWinnerName = "";
         state = QuizState.QUESTION_REVIEW;
         revealedScores = scores.snapshot();
         emit(QUESTION_ENDED, Map.of("questionId", current.id(), "roundId", roundId,
@@ -344,7 +508,7 @@ public final class QuizService implements AutoCloseable {
     private void requirePlayer(String playerId) {
         ensureOpen();
         if (playerId == null || players.find(roomCode, playerId).isEmpty()
-                || (quiz != null && !participants.contains(playerId))) {
+                || ((quiz != null || liveQuestions) && !participants.contains(playerId))) {
             throw new QuizException("INVALID_PLAYER", "Player is not an active quiz participant");
         }
     }
@@ -396,11 +560,16 @@ public final class QuizService implements AutoCloseable {
         return async(() -> { synchronized (lock) { ensureOpen(); return action.get(); } });
     }
 
-    private <T> CompletableFuture<T> async(Supplier<T> action) {
+    @FunctionalInterface
+    private interface Operation<T> {
+        T run() throws Exception;
+    }
+
+    private <T> CompletableFuture<T> async(Operation<T> action) {
         var future = new CompletableFuture<T>();
         try {
             workers.execute(() -> {
-                try { future.complete(action.get()); }
+                try { future.complete(action.run()); }
                 catch (Exception failure) { future.completeExceptionally(safeFailure(failure)); }
             });
         } catch (RejectedExecutionException failure) {

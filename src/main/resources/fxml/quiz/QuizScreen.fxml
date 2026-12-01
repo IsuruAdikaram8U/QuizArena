@@ -3,15 +3,20 @@
 <?import javafx.scene.layout.*?>
 <BorderPane xmlns:fx="http://javafx.com/fxml/1" fx:controller="com.quizarena.client.quiz.QuizScreenController"
             prefWidth="1000" prefHeight="740" stylesheets="@../../css/quiz.css" styleClass="quiz-screen">
-    <top><VBox spacing="8" styleClass="quiz-header">
-        <Label text="QuizArena" styleClass="quiz-title"/>
-        <Label fx:id="connectionStatus" text="Waiting for a connection" styleClass="muted"/>
-    </VBox></top>
-    <center><ScrollPane fitToWidth="true" styleClass="quiz-scroll">
-        <content><VBox spacing="20" styleClass="quiz-content">
-            <fx:include fx:id="question" source="Question.fxml"/>
-            <fx:include fx:id="buzzer" source="Buzzer.fxml"/>
-            <fx:include fx:id="leaderboard" source="Leaderboard.fxml"/>
-        </VBox></content>
+    <top><HBox alignment="CENTER_LEFT" spacing="16" styleClass="quiz-header">
+        <Label text="Live quiz" styleClass="quiz-title"/>
+        <Region HBox.hgrow="ALWAYS"/>
+        <Label fx:id="connectionStatus" text="Waiting for a connection" wrapText="true" styleClass="round-state"/>
+    </HBox></top>
+    <center><ScrollPane fitToWidth="true" hbarPolicy="NEVER" styleClass="quiz-scroll">
+        <content>
+            <HBox alignment="TOP_CENTER" styleClass="quiz-content">
+                <VBox spacing="14" minWidth="0" maxWidth="900" HBox.hgrow="ALWAYS">
+                    <fx:include fx:id="buzzer" source="Buzzer.fxml"/>
+                    <fx:include fx:id="question" source="Question.fxml"/>
+                    <fx:include fx:id="leaderboard" source="Leaderboard.fxml"/>
+                </VBox>
+            </HBox>
+        </content>
     </ScrollPane></center>
 </BorderPane>

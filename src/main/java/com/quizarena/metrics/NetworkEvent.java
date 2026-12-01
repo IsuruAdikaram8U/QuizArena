@@ -33,7 +33,11 @@ public record NetworkEvent(
         UDP_RECEIVED,
         UDP_SENT,
         UDP_REJECTED,
-        PRESENCE_WARNING
+        PRESENCE_WARNING,
+        // Member 5 - TLS 1.3 secure host control channel
+        TLS_CONNECTED,
+        TLS_COMMAND,
+        TLS_DISCONNECTED
     }
 
     private static final DateTimeFormatter TIME =
