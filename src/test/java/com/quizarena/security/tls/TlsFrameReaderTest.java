@@ -29,6 +29,7 @@ class TlsFrameReaderTest {
                 new ByteArrayInputStream("123456\n".getBytes(StandardCharsets.UTF_8)), 5);
         assertThrows(IOException.class, oversized::nextFrame);
         assertThrows(IOException.class, reader("incomplete")::nextFrame);
+        assertThrows(IOException.class, reader("\n".repeat(17))::nextFrame);
     }
 
     private static TlsFrameReader reader(String input) {

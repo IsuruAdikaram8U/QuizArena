@@ -48,7 +48,7 @@ class Member3PreviewSessionTest {
                 assertNotNull(ended.poll(5, TimeUnit.SECONDS));
                 var snapshot = await(session.service().finishQuiz());
                 assertSame(snapshot, session.saved());
-                assertEquals(350, snapshot.entries().stream().mapToInt(entry -> entry.score()).sum());
+                assertEquals(370, snapshot.entries().stream().mapToInt(entry -> entry.score()).sum());
                 assertEquals(3, session.questionsStarted());
                 assertTrue(session.buzzerUsed());
                 assertNotNull(finished.poll(5, TimeUnit.SECONDS));

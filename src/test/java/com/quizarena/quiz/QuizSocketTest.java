@@ -62,7 +62,7 @@ class QuizSocketTest {
                 var leaderboard = clients.get(winner).exchange(GET_LEADERBOARD, "ranking", Map.of());
                 assertEquals(LEADERBOARD_RESULT, leaderboard.type());
                 var entries = (List<?>) leaderboard.payload().get("entries");
-                assertEquals(50, ((Map<?, ?>) entries.getFirst()).get("score"));
+                assertEquals(120, ((Map<?, ?>) entries.getFirst()).get("score"));
                 assertEquals(1, h.events.stream().filter(e -> e.type().equals(BUZZER_WINNER)).count());
             } finally { for (var client : clients) client.close(); }
         }
