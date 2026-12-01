@@ -1,0 +1,310 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?import javafx.scene.control.*?>
+<?import javafx.scene.layout.*?>
+
+<BorderPane xmlns:fx="http://javafx.com/fxml/1" fx:controller="com.quizarena.client.host.HostConsoleController"
+            styleClass="player-shell" stylesheets="@../../css/player.css, @../../css/host.css">
+    <top>
+        <HBox fx:id="headerBar" alignment="CENTER_LEFT" spacing="12" styleClass="player-header, host-header">
+            <Label text="QuizArena" styleClass="wordmark" minWidth="-Infinity"/>
+            <Label fx:id="hostBadge" text="Host Console" styleClass="host-badge" minWidth="-Infinity"/>
+            <Region HBox.hgrow="ALWAYS"/>
+            <HBox fx:id="navBar" alignment="CENTER" spacing="4" styleClass="host-nav" visible="false" managed="false"
+                  minWidth="-Infinity">
+                <Button fx:id="tabQuiz" text="Quiz" onAction="#showQuizTab" styleClass="host-nav-tab" minWidth="-Infinity"/>
+                <Button fx:id="tabPoll" text="Live Poll" onAction="#showPollTab" styleClass="host-nav-tab" minWidth="-Infinity"/>
+                <Button fx:id="tabPlayers" text="Players (0)" onAction="#showPlayersTab" styleClass="host-nav-tab" minWidth="-Infinity"/>
+                <Button fx:id="tabScores" text="Leaderboard" onAction="#showScoresTab" styleClass="host-nav-tab" minWidth="-Infinity"/>
+            </HBox>
+            <Region HBox.hgrow="ALWAYS"/>
+            <Label fx:id="connectionState" styleClass="status-pill" minWidth="-Infinity"/>
+            <Button fx:id="disconnect" text="Disconnect" onAction="#disconnect" styleClass="quiet-button" minWidth="-Infinity"/>
+        </HBox>
+    </top>
+    <center>
+        <StackPane styleClass="host-stage">
+            <!-- Stage 1: Clean centered Sign-In Screen (shown before login) -->
+            <ScrollPane fx:id="signInPage" fitToWidth="true" fitToHeight="true" hbarPolicy="NEVER"
+                        styleClass="player-viewport">
+                <StackPane styleClass="host-signin-wrapper">
+                    <VBox fx:id="signInCard" maxWidth="450" spacing="16" styleClass="player-card, host-signin-card">
+                        <VBox spacing="4">
+                            <Label text="Host sign-in" styleClass="host-signin-title"/>
+                            <Label text="Authenticate over TLS 1.3 to create rooms and run live quizzes."
+                                   wrapText="true" styleClass="muted"/>
+                        </VBox>
+                        <VBox fx:id="credentials" spacing="11">
+                            <VBox spacing="5">
+                                <Label text="Username" styleClass="field-label"/>
+                                <TextField fx:id="hostName" promptText="host-admin" accessibleText="Host username"/>
+                            </VBox>
+                            <VBox spacing="5">
+                                <Label text="Password" styleClass="field-label"/>
+                                <PasswordField fx:id="hostPassword" promptText="Enter your host password"
+                                               onAction="#signIn" accessibleText="Host password"/>
+                            </VBox>
+                            <Button fx:id="connectionToggle" text="▾ Server &amp; TLS settings"
+                                    onAction="#toggleConnectionDetails" styleClass="host-disclosure"
+                                    maxWidth="Infinity" alignment="CENTER_LEFT"/>
+                            <VBox fx:id="connectionDetails" spacing="9" styleClass="host-connection-box">
+                                <HBox spacing="8">
+                                    <VBox spacing="5" HBox.hgrow="ALWAYS" minWidth="0">
+                                        <Label text="Server address" styleClass="field-label"/>
+                                        <TextField fx:id="hostAddress" text="127.0.0.1"
+                                                   accessibleText="Server hostname or IP"/>
+                                    </VBox>
+                                    <VBox spacing="5" prefWidth="88" minWidth="76">
+                                        <Label text="TLS port" styleClass="field-label"/>
+                                        <TextField fx:id="tlsPort" text="8443" accessibleText="TLS port"/>
+                                    </VBox>
+                                </HBox>
+                                <VBox spacing="5">
+                                    <Label text="Server public certificate" styleClass="field-label"/>
+                                    <HBox spacing="8" alignment="CENTER_LEFT">
+                                        <TextField fx:id="serverCertificate" promptText=".cer, .crt or .pem"
+                                                   accessibleText="Server public certificate"
+                                                   HBox.hgrow="ALWAYS" minWidth="0"/>
+                                        <Button text="Choose" onAction="#chooseCertificate"
+                                                styleClass="quiet-button, certificate-button"/>
+                                    </HBox>
+                                </VBox>
+                            </VBox>
+                        </VBox>
+                        <Button fx:id="signIn" text="Sign in" onAction="#signIn" maxWidth="Infinity"
+                                styleClass="primary-button"/>
+                    </VBox>
+                </StackPane>
+            </ScrollPane>
+
+            <!-- Stage 2: Signed-in Host Workspace (persistent room bar + tabbed pages) -->
+            <VBox fx:id="workspacePage" spacing="0" visible="false" managed="false">
+                <HBox fx:id="roomBar" alignment="CENTER_LEFT" spacing="14" styleClass="host-room-bar">
+                    <HBox fx:id="roomEmptyState" alignment="CENTER_LEFT" spacing="12" HBox.hgrow="ALWAYS">
+                        <VBox spacing="2">
+                            <Label text="No active room" styleClass="host-room-empty-title"/>
+                            <Label text="Create a room to generate a join code for students." styleClass="muted"/>
+                        </VBox>
+                        <Region HBox.hgrow="ALWAYS"/>
+                        <Button fx:id="createRoom" text="Create room" onAction="#createRoom"
+                                styleClass="primary-button"/>
+                    </HBox>
+                    <HBox fx:id="roomActiveState" alignment="CENTER_LEFT" spacing="14" HBox.hgrow="ALWAYS"
+                          visible="false" managed="false">
+                        <HBox alignment="CENTER_LEFT" spacing="10">
+                            <VBox spacing="1">
+                                <Label text="ROOM CODE" styleClass="host-room-eyebrow"/>
+                                <Label fx:id="roomCode" styleClass="room-code, host-room-code-inline"/>
+                            </VBox>
+                            <Button fx:id="copyRoomCode" text="Copy code" onAction="#copyRoomCode"
+                                    styleClass="quiet-button, host-compact-button" minWidth="-Infinity"/>
+                        </HBox>
+                        <Region HBox.hgrow="ALWAYS"/>
+                        <Label fx:id="roomActivity" wrapText="true" styleClass="host-activity-pill"/>
+                        <Region HBox.hgrow="ALWAYS"/>
+                        <HBox alignment="CENTER_RIGHT" spacing="8">
+                            <Button fx:id="endQuestion" text="End question now" onAction="#endQuestion"
+                                    styleClass="quiet-button, host-warning-button" visible="false" managed="false"
+                                    minWidth="-Infinity"/>
+                            <Button fx:id="finishSession" text="Save final scores" onAction="#finishSession"
+                                    styleClass="quiet-button, host-accent-button" minWidth="-Infinity"/>
+                            <Button fx:id="closeRoom" text="Close room" onAction="#closeRoom"
+                                    styleClass="quiet-button, host-danger-button" minWidth="-Infinity"
+                                    accessibleText="Close room and save scores"/>
+                        </HBox>
+                    </HBox>
+                </HBox>
+
+                <ScrollPane fitToWidth="true" hbarPolicy="NEVER" VBox.vgrow="ALWAYS" styleClass="player-viewport">
+                    <StackPane fx:id="workspaceStack" styleClass="host-workspace-body">
+                        <!-- Tab 1: Quiz & Question Bank -->
+                        <VBox fx:id="quizPage" maxWidth="880" spacing="12" styleClass="player-card, host-card">
+                            <VBox spacing="8">
+                                <Label text="Send a question" styleClass="section-title"/>
+                                <Label fx:id="quizHintBanner" wrapText="true" maxWidth="Infinity"
+                                       styleClass="host-subtle-hint"/>
+                            </VBox>
+                            <VBox fx:id="quizBody" spacing="12">
+                            <VBox spacing="6" styleClass="bank-strip">
+                                <Label text="Question bank" styleClass="field-label"/>
+                                <HBox spacing="8" alignment="CENTER_LEFT">
+                                    <ComboBox fx:id="savedQuestions" promptText="Choose a saved question"
+                                              accessibleText="Saved questions" minWidth="120" maxWidth="Infinity"
+                                              HBox.hgrow="ALWAYS"/>
+                                    <Button fx:id="refreshBank" text="Refresh" onAction="#refreshBank"
+                                            styleClass="quiet-button"/>
+                                    <Button fx:id="newQuestion" text="New question" onAction="#newQuestion"
+                                            styleClass="quiet-button"/>
+                                    <Button fx:id="deleteQuestion" text="Delete" onAction="#deleteQuestion"
+                                            styleClass="quiet-button, host-danger-button"/>
+                                </HBox>
+                            </VBox>
+                            <VBox fx:id="questionFields" spacing="12">
+                                <VBox spacing="5">
+                                    <Label text="Question" styleClass="field-label"/>
+                                    <TextArea fx:id="questionText" promptText="Type the question students will see"
+                                              prefRowCount="2" wrapText="true" accessibleText="Question"/>
+                                </VBox>
+                                <GridPane hgap="12" vgap="9">
+                                    <columnConstraints>
+                                        <ColumnConstraints percentWidth="50" hgrow="ALWAYS"/>
+                                        <ColumnConstraints percentWidth="50" hgrow="ALWAYS"/>
+                                    </columnConstraints>
+                                    <HBox spacing="8" alignment="CENTER_LEFT" GridPane.columnIndex="0" GridPane.rowIndex="0">
+                                        <Label text="A" styleClass="option-letter"/>
+                                        <TextField fx:id="optionA" promptText="Answer A" accessibleText="Answer A"
+                                                   HBox.hgrow="ALWAYS" minWidth="0"/>
+                                    </HBox>
+                                    <HBox spacing="8" alignment="CENTER_LEFT" GridPane.columnIndex="1" GridPane.rowIndex="0">
+                                        <Label text="B" styleClass="option-letter"/>
+                                        <TextField fx:id="optionB" promptText="Answer B" accessibleText="Answer B"
+                                                   HBox.hgrow="ALWAYS" minWidth="0"/>
+                                    </HBox>
+                                    <HBox spacing="8" alignment="CENTER_LEFT" GridPane.columnIndex="0" GridPane.rowIndex="1">
+                                        <Label text="C" styleClass="option-letter"/>
+                                        <TextField fx:id="optionC" promptText="Answer C" accessibleText="Answer C"
+                                                   HBox.hgrow="ALWAYS" minWidth="0"/>
+                                    </HBox>
+                                    <HBox spacing="8" alignment="CENTER_LEFT" GridPane.columnIndex="1" GridPane.rowIndex="1">
+                                        <Label text="D" styleClass="option-letter"/>
+                                        <TextField fx:id="optionD" promptText="Answer D" accessibleText="Answer D"
+                                                   HBox.hgrow="ALWAYS" minWidth="0"/>
+                                    </HBox>
+                                </GridPane>
+                                <HBox alignment="CENTER" spacing="24" styleClass="host-meta-strip">
+                                    <HBox alignment="CENTER_LEFT" spacing="9">
+                                        <Label text="Correct answer" styleClass="field-label"/>
+                                        <ComboBox fx:id="correctAnswer" promptText="Select A–D"
+                                                  accessibleText="Correct answer" prefWidth="152" minWidth="136"/>
+                                    </HBox>
+                                    <HBox alignment="CENTER_LEFT" spacing="9">
+                                        <Label text="Points" styleClass="field-label"/>
+                                        <TextField fx:id="questionPoints" text="100" prefWidth="88" minWidth="72"
+                                                   accessibleText="Points"/>
+                                    </HBox>
+                                    <HBox alignment="CENTER_LEFT" spacing="9">
+                                        <Label text="Time (s)" styleClass="field-label"/>
+                                        <TextField fx:id="questionSeconds" text="20" prefWidth="82" minWidth="68"
+                                                   accessibleText="Time in seconds"/>
+                                    </HBox>
+                                </HBox>
+                                <HBox alignment="CENTER_LEFT" spacing="12" styleClass="host-buzzer-row">
+                                    <CheckBox fx:id="includeBuzzer" text="Use buzzer for this question"
+                                              styleClass="host-checkbox"/>
+                                    <Label fx:id="buzzerHint"
+                                           text="Buzzer ON · First to buzz gets full answer time (+20 bonus / −20 wrong)."
+                                           wrapText="true" styleClass="buzzer-hint"/>
+                                </HBox>
+                            </VBox>
+                            <HBox spacing="10" alignment="CENTER_LEFT">
+                                <Button fx:id="sendQuestion" text="Send question" onAction="#sendQuestion"
+                                        styleClass="primary-button"/>
+                                <Button fx:id="saveQuestion" text="Save to question bank" onAction="#saveQuestion"
+                                        styleClass="quiet-button"/>
+                            </HBox>
+                            </VBox>
+                        </VBox>
+
+                        <!-- Tab 2: Live Poll -->
+                        <VBox fx:id="pollPage" maxWidth="720" spacing="14"
+                              styleClass="player-card, host-card, host-poll-card" visible="false" managed="false">
+                            <VBox spacing="8">
+                                <Label text="Live poll" styleClass="section-title"/>
+                                <Label fx:id="pollHintBanner" wrapText="true" maxWidth="Infinity"
+                                       styleClass="host-subtle-hint"/>
+                            </VBox>
+                            <VBox fx:id="pollBody" spacing="14">
+                            <VBox fx:id="pollComposer" spacing="14">
+                                <VBox fx:id="pollFields" spacing="10">
+                                    <VBox spacing="5">
+                                        <Label text="Poll question" styleClass="field-label"/>
+                                        <TextArea fx:id="pollQuestion" prefRowCount="2" wrapText="true"
+                                                  promptText="Ask the class a question" accessibleText="Poll question"/>
+                                    </VBox>
+                                    <Label text="Choices" styleClass="field-label"/>
+                                    <VBox fx:id="pollOptions" spacing="8"/>
+                                    <Button fx:id="addPollOption" text="+  Add option" onAction="#addPollOption"
+                                            styleClass="quiet-button, poll-add" accessibleText="Add poll option"/>
+                                </VBox>
+                                <Button fx:id="startPoll" text="Start poll" onAction="#startPoll"
+                                        styleClass="primary-button"/>
+                            </VBox>
+                            <VBox fx:id="pollChart" spacing="12" visible="false" managed="false">
+                                <Label fx:id="pollChartQuestion" wrapText="true" styleClass="poll-result-question"/>
+                                <HBox alignment="CENTER_LEFT" spacing="8">
+                                    <Label fx:id="pollChartPhase" styleClass="poll-phase"/>
+                                    <Region HBox.hgrow="ALWAYS"/>
+                                    <Label fx:id="pollChartTotal" styleClass="muted"/>
+                                </HBox>
+                                <VBox fx:id="pollBars" spacing="10"/>
+                                <HBox spacing="10">
+                                    <Button fx:id="closePoll" text="Close poll" onAction="#closePoll"
+                                            styleClass="quiet-button"/>
+                                    <Button fx:id="newPoll" text="New poll" onAction="#newPoll"
+                                            styleClass="primary-button"/>
+                                </HBox>
+                            </VBox>
+                            </VBox>
+                        </VBox>
+
+                        <!-- Tab 3: Live Players Roster, Rejoin Requests & Room Announcements -->
+                        <VBox fx:id="playersPage" maxWidth="720" spacing="14" visible="false" managed="false">
+                            <VBox fx:id="pendingJoinsCard" spacing="12" styleClass="player-card, host-card, host-pending-card"
+                                  visible="false" managed="false">
+                                <HBox alignment="CENTER_LEFT" spacing="8">
+                                    <Label text="Rejoin requests" styleClass="section-title"/>
+                                    <Region HBox.hgrow="ALWAYS"/>
+                                    <Label fx:id="pendingCountLabel" text="0 waiting" styleClass="host-pending-pill"/>
+                                </HBox>
+                                <VBox fx:id="pendingJoinsList" spacing="8"/>
+                            </VBox>
+                            <VBox fx:id="announcementCard" spacing="10" styleClass="player-card, host-card">
+                                <HBox alignment="CENTER_LEFT" spacing="8">
+                                    <Label text="Room announcement" styleClass="section-title"/>
+                                    <Region HBox.hgrow="ALWAYS"/>
+                                    <Label text="Broadcast to all students" styleClass="host-count-pill"/>
+                                </HBox>
+                                <VBox fx:id="announcementBody" spacing="8">
+                                    <HBox spacing="8" alignment="CENTER_LEFT">
+                                        <TextField fx:id="announcementInput"
+                                                   promptText="Send a quick notice (e.g. Round starts in 1 minute)"
+                                                   onAction="#sendAnnouncement" accessibleText="Room announcement"
+                                                   HBox.hgrow="ALWAYS" minWidth="0"/>
+                                        <Button fx:id="sendAnnouncement" text="Send" onAction="#sendAnnouncement"
+                                                styleClass="primary-button" minWidth="-Infinity"/>
+                                    </HBox>
+                                    <Label fx:id="lastAnnouncement" wrapText="true" styleClass="host-announcement-sent"
+                                           visible="false" managed="false"/>
+                                </VBox>
+                            </VBox>
+                            <VBox fx:id="playersCard" spacing="12" styleClass="player-card, host-card">
+                                <HBox alignment="CENTER_LEFT" spacing="8">
+                                    <Label text="Connected players" styleClass="section-title"/>
+                                    <Region HBox.hgrow="ALWAYS"/>
+                                    <Label fx:id="playerCountLabel" text="0 joined" styleClass="host-count-pill"/>
+                                </HBox>
+                                <VBox fx:id="playerList" spacing="8"/>
+                            </VBox>
+                        </VBox>
+
+                        <!-- Tab 4: Live / Final Leaderboard -->
+                        <VBox fx:id="scoresPage" maxWidth="720" spacing="14" visible="false" managed="false">
+                            <VBox fx:id="leaderboardCard" spacing="12" styleClass="player-card, host-card">
+                                <HBox alignment="CENTER_LEFT" spacing="8">
+                                    <Label fx:id="leaderboardTitle" text="Live leaderboard" styleClass="section-title"/>
+                                    <Region HBox.hgrow="ALWAYS"/>
+                                    <Label fx:id="leaderboardNote" text="Updated after each round" styleClass="muted"/>
+                                </HBox>
+                                <VBox fx:id="leaderboardRows" spacing="8"/>
+                            </VBox>
+                        </VBox>
+                    </StackPane>
+                </ScrollPane>
+            </VBox>
+        </StackPane>
+    </center>
+    <bottom>
+        <HBox styleClass="host-footer">
+            <Label fx:id="feedback" text="Sign in to create a room." wrapText="true" styleClass="feedback"/>
+        </HBox>
+    </bottom>
+</BorderPane>
