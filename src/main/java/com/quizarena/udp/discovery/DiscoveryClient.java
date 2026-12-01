@@ -18,6 +18,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -78,7 +79,7 @@ public final class DiscoveryClient {
                 throw new IOException("No discovery request could be sent");
             }
 
-            byte[] buffer = new byte[DatagramCodec.MAX_DATAGRAM_BYTES];
+            byte[] buffer = new byte[DatagramCodec.MAX_DATAGRAM_BYTES + 1];
             long deadline = System.nanoTime() + timeout.toNanos();
             while (true) {
                 long remainingMillis = (deadline - System.nanoTime()) / 1_000_000;
@@ -120,16 +121,45 @@ public final class DiscoveryClient {
             throw new IllegalStateException(impossible);
         }
         for (NetworkInterface nif : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-            if (!nif.isUp() || nif.isLoopback()) {
-                continue;
-            }
-            for (InterfaceAddress address : nif.getInterfaceAddresses()) {
-                if (address.getBroadcast() != null) {
-                    targets.add(address.getBroadcast());
+            try {
+                if (!nif.isUp() || nif.isLoopback() || isVirtual(nif)) {
+                    continue;
                 }
+                for (InterfaceAddress address : nif.getInterfaceAddresses()) {
+                    if (address.getBroadcast() != null) {
+                        targets.add(address.getBroadcast());
+                    }
+                }
+            } catch (SocketException ignored) {
+                // Skip transient or broken virtual adapters rather than aborting discovery.
             }
         }
         return targets;
+    }
+
+    private static boolean isVirtual(NetworkInterface nif) {
+        if (nif.isVirtual()) {
+            return true;
+        }
+        String label = ((nif.getName() == null ? "" : nif.getName()) + " "
+                + (nif.getDisplayName() == null ? "" : nif.getDisplayName())).toLowerCase(Locale.ROOT);
+        return label.contains("wsl")
+                || label.contains("hyper-v")
+                || label.contains("vethernet")
+                || label.contains("virtualbox")
+                || label.contains("vbox")
+                || label.contains("vmware")
+                || label.contains("vmnet")
+                || label.contains("wintun")
+                || label.contains("wireguard")
+                || label.contains("tailscale")
+                || label.contains("zerotier")
+                || label.contains("tap-windows")
+                || label.contains("openvpn")
+                || label.contains("vpn")
+                || label.contains("docker")
+                || label.contains("npcap")
+                || label.contains("bluetooth");
     }
 
     private static boolean validPort(Integer port) {

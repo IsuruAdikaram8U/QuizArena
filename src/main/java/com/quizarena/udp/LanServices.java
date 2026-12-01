@@ -65,15 +65,16 @@ public final class LanServices implements AutoCloseable {
 
         MulticastAnnouncer announcer = null;
         try {
-            NetworkInterface nif = MulticastInterfaces.forSending(config.multicastInterface());
-            if (nif == null) {
+            var interfaces = MulticastInterfaces.forSendingAll(config.multicastInterface());
+            if (interfaces.isEmpty()) {
                 throw new IllegalStateException("no multicast-capable network interface");
             }
             announcer = MulticastAnnouncer.open(InetAddress.getByName(config.multicastGroup()),
-                    config.multicastPort(), nif, events);
+                    config.multicastPort(), interfaces, events);
+            String names = interfaces.stream().map(NetworkInterface::getName).reduce((a, b) -> a + ", " + b).orElse("");
             events.publish(NetworkEvent.Kind.SERVER_STARTED, null,
                     config.multicastGroup() + ":" + config.multicastPort(), 0,
-                    "multicast announcements on interface " + nif.getName() + " (TTL 1)");
+                    "multicast announcements on interface(s) " + names + " (TTL 1)");
         } catch (Exception failure) {
             events.publish(NetworkEvent.Kind.ERROR, null, null, 0, "multicast announcements unavailable: " + failure);
         }

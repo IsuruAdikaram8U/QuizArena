@@ -62,9 +62,9 @@ public final class NioQuizServer implements AutoCloseable, SessionHost {
     private final RoomRegistry rooms;
     private final NetworkEventBus events;
 
-    // Selector-thread-owned.
+    // Selector-thread-owned (selector is volatile for cross-thread wakeup).
     private final Set<ClientSession> sessions = new HashSet<>();
-    private Selector selector;
+    private volatile Selector selector;
     private ServerSocketChannel serverChannel;
     private long lastSweepNanos = System.nanoTime();
 
@@ -245,13 +245,14 @@ public final class NioQuizServer implements AutoCloseable, SessionHost {
     private void accept() throws IOException {
         SocketChannel channel;
         while ((channel = serverChannel.accept()) != null) {
-            String remote = String.valueOf(channel.getRemoteAddress());
-            if (sessions.size() >= config.maxConnections()) {
-                events.publish(NetworkEvent.Kind.ERROR, null, remote, 0, "connection limit reached; refused");
-                closeQuietly(channel);
-                continue;
-            }
+            String remote = "unknown";
             try {
+                remote = String.valueOf(channel.getRemoteAddress());
+                if (sessions.size() >= config.maxConnections()) {
+                    events.publish(NetworkEvent.Kind.ERROR, null, remote, 0, "connection limit reached; refused");
+                    closeQuietly(channel);
+                    continue;
+                }
                 channel.configureBlocking(false);
                 channel.setOption(StandardSocketOptions.TCP_NODELAY, true);
                 channel.setOption(StandardSocketOptions.SO_KEEPALIVE, true);

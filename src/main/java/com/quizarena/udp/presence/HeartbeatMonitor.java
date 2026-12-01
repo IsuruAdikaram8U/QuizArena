@@ -14,6 +14,7 @@ import java.net.SocketException;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -112,12 +113,13 @@ public final class HeartbeatMonitor implements AutoCloseable {
             return;
         }
         UdpMessage heartbeat = decoded.get();
-        String room = heartbeat.roomCode();
+        String rawRoom = heartbeat.roomCode();
+        String room = rawRoom == null ? null : rawRoom.strip().toUpperCase(Locale.ROOT);
         String playerId = heartbeat.playerId();
-        if (players.find(room, playerId).isEmpty()) {
+        if (room == null || room.isEmpty() || players.find(room, playerId).isEmpty()) {
             // Heartbeats do not prove identity: only players the TCP session layer knows are tracked.
             events.publish(NetworkEvent.Kind.UDP_REJECTED, null, remote, bytes,
-                    "HEARTBEAT for a player not in room " + room);
+                    "HEARTBEAT for a player not in room " + rawRoom);
             return;
         }
         events.publish(NetworkEvent.Kind.UDP_RECEIVED, shortId(playerId), remote, bytes, "HEARTBEAT room=" + room);

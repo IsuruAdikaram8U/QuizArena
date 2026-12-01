@@ -46,10 +46,16 @@ public final class DiscoveryResponder implements AutoCloseable {
         if (!advertisement.is(MessageTypes.DISCOVER_RESULT)) {
             throw new IllegalArgumentException("advertisement must be a DISCOVER_RESULT");
         }
-        DiscoveryResponder responder = new DiscoveryResponder(
-                new DatagramSocket(port), DatagramCodec.encode(advertisement), events);
-        responder.thread.start();
-        return responder;
+        byte[] encoded = DatagramCodec.encode(advertisement);
+        DatagramSocket socket = new DatagramSocket(port);
+        try {
+            DiscoveryResponder responder = new DiscoveryResponder(socket, encoded, events);
+            responder.thread.start();
+            return responder;
+        } catch (RuntimeException failure) {
+            socket.close();
+            throw failure;
+        }
     }
 
     public int port() {

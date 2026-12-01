@@ -31,13 +31,20 @@ public final class HeartbeatSender implements AutoCloseable {
 
     private HeartbeatSender(InetSocketAddress server, String roomCode, String playerId) throws SocketException {
         byte[] body = DatagramCodec.encode(UdpMessage.heartbeat(roomCode, playerId));
-        this.socket = new DatagramSocket();
-        this.packet = new DatagramPacket(body, body.length, server);
-        this.timer = Executors.newSingleThreadScheduledExecutor(runnable -> {
-            Thread thread = new Thread(runnable, "quiz-heartbeat");
-            thread.setDaemon(true);
-            return thread;
-        });
+        DatagramPacket builtPacket = new DatagramPacket(body, body.length, server);
+        DatagramSocket openedSocket = new DatagramSocket();
+        try {
+            this.socket = openedSocket;
+            this.packet = builtPacket;
+            this.timer = Executors.newSingleThreadScheduledExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "quiz-heartbeat");
+                thread.setDaemon(true);
+                return thread;
+            });
+        } catch (RuntimeException failure) {
+            openedSocket.close();
+            throw failure;
+        }
     }
 
     /** Starts sending immediately, then once per {@code interval}, until {@link #close()}. */
@@ -46,11 +53,16 @@ public final class HeartbeatSender implements AutoCloseable {
         Objects.requireNonNull(server, "server");
         requireText(roomCode, "roomCode");
         requireText(playerId, "playerId");
-        if (interval == null || interval.isZero() || interval.isNegative()) {
-            throw new IllegalArgumentException("interval must be positive");
+        if (interval == null || interval.toMillis() < 1) {
+            throw new IllegalArgumentException("interval must be at least 1 millisecond");
         }
         HeartbeatSender sender = new HeartbeatSender(server, roomCode, playerId);
-        sender.timer.scheduleAtFixedRate(sender::sendOnce, 0, interval.toMillis(), TimeUnit.MILLISECONDS);
+        try {
+            sender.timer.scheduleAtFixedRate(sender::sendOnce, 0, interval.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (RuntimeException failure) {
+            sender.close();
+            throw failure;
+        }
         return sender;
     }
 

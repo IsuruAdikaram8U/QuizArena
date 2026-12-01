@@ -15,10 +15,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 import static com.quizarena.protocol.MessageTypes.LOBBY_UPDATED;
+import static com.quizarena.protocol.MessageTypes.REJOIN_APPROVED;
+import static com.quizarena.protocol.MessageTypes.REJOIN_DENIED;
 import static com.quizarena.protocol.MessageTypes.ROOM_CLOSED;
 
 /**
@@ -52,12 +55,24 @@ public final class RoomRegistry implements PlayerDirectory {
     /** Result of a successful join, handed to the {@code admitted} callback. */
     public record Joined(String roomCode, Player player) {}
 
+    /** Player removed from a room via LEAVE_ROOM, disconnect, or host kick. */
+    public record Left(String roomCode, Player player) {}
+
+    /** A kicked player waiting for host approval to rejoin a room. */
+    public record PendingJoin(String requestId, String roomCode, String playerName) {}
+
     private record Member(Player player, ClientSession session) {}
+
+    private record PendingEntry(PendingJoin request, String normalizedName, ClientSession session) {}
 
     private static final class Room {
         final String code;
         // Insertion order = join order, which is the order shown in the lobby.
         final Map<String, Member> members = new LinkedHashMap<>();
+        final Set<String> kickedConnectionIds = new LinkedHashSet<>();
+        final Set<String> kickedNames = new LinkedHashSet<>();
+        final Map<String, String> kickedPlayerIds = new LinkedHashMap<>();
+        final Map<String, PendingEntry> pendingJoins = new LinkedHashMap<>();
 
         Room(String code) {
             this.code = code;
@@ -67,6 +82,8 @@ public final class RoomRegistry implements PlayerDirectory {
     private final Object lock = new Object();
     private final Map<String, Room> rooms = new LinkedHashMap<>();
     private final Set<String> closedCodes = new LinkedHashSet<>();
+    private final List<Consumer<Joined>> joinListeners = new CopyOnWriteArrayList<>();
+    private final List<Consumer<Left>> leaveListeners = new CopyOnWriteArrayList<>();
     private final SecureRandom random = new SecureRandom();
     private final int maxPlayersPerRoom;
     private final int maxOpenRooms;
@@ -82,6 +99,10 @@ public final class RoomRegistry implements PlayerDirectory {
         }
         this.maxPlayersPerRoom = maxPlayersPerRoom;
         this.maxOpenRooms = maxOpenRooms;
+    }
+
+    public int maxPlayersPerRoom() {
+        return maxPlayersPerRoom;
     }
 
     // ---------------------------------------------------------------- room lifecycle (trusted callers)
@@ -134,7 +155,13 @@ public final class RoomRegistry implements PlayerDirectory {
                 }
                 member.session().clearRoom();
             }
+            for (PendingEntry pending : new ArrayList<>(room.pendingJoins.values())) {
+                if (frame != null) {
+                    pending.session().sendFrame(frame);
+                }
+            }
             room.members.clear();
+            room.pendingJoins.clear();
             return true;
         }
     }
@@ -146,12 +173,31 @@ public final class RoomRegistry implements PlayerDirectory {
         }
     }
 
+    /** Returns the code of an active open room, or null if no room is currently open. */
+    public String openRoomCode() {
+        synchronized (lock) {
+            return rooms.isEmpty() ? null : rooms.keySet().iterator().next();
+        }
+    }
+
     // ---------------------------------------------------------------- membership (gameplay port)
+
+    /** Called after admission and the initial lobby update have been queued. */
+    public Runnable onJoin(Consumer<Joined> listener) {
+        joinListeners.add(listener);
+        return () -> joinListeners.remove(listener);
+    }
+
+    /** Called after a player leaves, disconnects, or is kicked from a room. */
+    public Runnable onLeave(Consumer<Left> listener) {
+        leaveListeners.add(listener);
+        return () -> leaveListeners.remove(listener);
+    }
 
     /**
      * Admits a guest to the room, binds the new identity to {@code session}, then invokes
      * {@code admitted} (used to send JOIN_ROOM_RESULT) and finally broadcasts LOBBY_UPDATED.
-     * Everything happens under the registry lock, so concurrent joins produce lobby updates
+     * Admission and the lobby update happen under the registry lock, so concurrent joins produce lobby updates
      * in the same order as the membership changes. The callback must not block.
      */
     public Joined join(String roomCode, String requestedName, ClientSession session, Consumer<Joined> admitted) {
@@ -160,6 +206,7 @@ public final class RoomRegistry implements PlayerDirectory {
         if (code == null) {
             throw new RoomException("BAD_REQUEST", "roomCode is required");
         }
+        Joined joined;
         synchronized (lock) {
             Room room = rooms.get(code);
             if (room == null) {
@@ -176,17 +223,36 @@ public final class RoomRegistry implements PlayerDirectory {
             if (room.members.size() >= maxPlayersPerRoom) {
                 throw new RoomException("ROOM_CLOSED", "The room is full");
             }
+            String normalizedName = name.toLowerCase(Locale.ROOT);
+            if (room.kickedConnectionIds.contains(session.connectionId())
+                    || room.kickedNames.contains(normalizedName)) {
+                room.pendingJoins.values().removeIf(entry ->
+                        entry.session().connectionId().equals(session.connectionId()));
+                String reqId = UUID.randomUUID().toString();
+                room.pendingJoins.put(reqId, new PendingEntry(
+                        new PendingJoin(reqId, code, name), normalizedName, session));
+                throw new RoomException("APPROVAL_REQUIRED",
+                        "Rejoin request sent. Waiting for host approval.");
+            }
 
             // Fresh unpredictable UUID per join. Also fits the CHAR(36) player_key column.
             Player player = new Player(UUID.randomUUID().toString(), name);
             room.members.put(player.id(), new Member(player, session));
             session.bindToRoom(code, player.id(), player.name());
 
-            Joined joined = new Joined(code, player);
+            joined = new Joined(code, player);
             admitted.accept(joined);
             broadcastLobby(room);
-            return joined;
         }
+        // Poll/game callbacks may enqueue more room events. Run them outside the registry lock.
+        for (var listener : joinListeners) {
+            try {
+                listener.accept(joined);
+            } catch (RuntimeException failure) {
+                LOG.log(System.Logger.Level.WARNING, "Post-join room update failed", failure);
+            }
+        }
+        return joined;
     }
 
     /**
@@ -194,7 +260,12 @@ public final class RoomRegistry implements PlayerDirectory {
      * Safe to call for a session that never joined. Returns the removed player, if any.
      */
     public Optional<Player> leave(ClientSession session) {
+        Left left = null;
         synchronized (lock) {
+            String connectionId = session.connectionId();
+            for (Room existing : rooms.values()) {
+                existing.pendingJoins.values().removeIf(entry -> entry.session().connectionId().equals(connectionId));
+            }
             String code = session.roomCode();
             String playerId = session.playerId();
             session.clearRoom();
@@ -207,7 +278,150 @@ public final class RoomRegistry implements PlayerDirectory {
                 return Optional.empty();
             }
             broadcastLobby(room);
-            return Optional.of(removed.player());
+            left = new Left(room.code, removed.player());
+        }
+        notifyLeft(left);
+        return Optional.of(left.player());
+    }
+
+    /**
+     * Removes one player from an open room on behalf of the room's host, records their identity
+     * so rejoining requires explicit host approval, notifies them with ROOM_CLOSED (reason=KICKED),
+     * updates the lobby, and notifies leave listeners.
+     */
+    public Optional<Player> kick(String roomCode, String playerId) {
+        String code = normalizeCode(roomCode);
+        if (code == null || playerId == null || playerId.isBlank()) {
+            return Optional.empty();
+        }
+        Left left;
+        synchronized (lock) {
+            Room room = rooms.get(code);
+            if (room == null) {
+                return Optional.empty();
+            }
+            Member removed = room.members.remove(playerId);
+            if (removed == null) {
+                return Optional.empty();
+            }
+            room.kickedConnectionIds.add(removed.session().connectionId());
+            String kickedKey = removed.player().name().toLowerCase(Locale.ROOT);
+            room.kickedNames.add(kickedKey);
+            room.kickedPlayerIds.put(kickedKey, removed.player().id());
+            byte[] frame = encode(new ProtocolMessage(ROOM_CLOSED, null, code, null, null,
+                    Map.of("reason", "KICKED")));
+            if (frame != null) {
+                removed.session().sendFrame(frame);
+            }
+            removed.session().clearRoom();
+            broadcastLobby(room);
+            left = new Left(code, removed.player());
+        }
+        notifyLeft(left);
+        return Optional.of(left.player());
+    }
+
+    /** Returns the currently waiting rejoin requests for an open room. */
+    public List<PendingJoin> pendingJoins(String roomCode) {
+        String code = normalizeCode(roomCode);
+        synchronized (lock) {
+            Room room = code == null ? null : rooms.get(code);
+            if (room == null) {
+                return List.of();
+            }
+            room.pendingJoins.values().removeIf(entry -> entry.session().isClosed());
+            return room.pendingJoins.values().stream().map(PendingEntry::request).toList();
+        }
+    }
+
+    /**
+     * Approves a pending rejoin request, clears the player's kicked restriction, admits them into
+     * the room, pushes REJOIN_APPROVED to their waiting session, and broadcasts LOBBY_UPDATED.
+     */
+    public Optional<Joined> approveRejoin(String roomCode, String requestId) {
+        String code = normalizeCode(roomCode);
+        if (code == null || requestId == null || requestId.isBlank()) {
+            return Optional.empty();
+        }
+        Joined joined;
+        synchronized (lock) {
+            Room room = rooms.get(code);
+            if (room == null) {
+                return Optional.empty();
+            }
+            PendingEntry entry = room.pendingJoins.remove(requestId);
+            if (entry == null) {
+                return Optional.empty();
+            }
+            ClientSession session = entry.session();
+            if (session.isClosed()) {
+                throw new RoomException("INVALID_PLAYER", "That student disconnected before approval.");
+            }
+            if (session.roomCode() != null) {
+                throw new RoomException("BAD_REQUEST", "That student is already in a room.");
+            }
+            if (room.members.size() >= maxPlayersPerRoom) {
+                throw new RoomException("ROOM_CLOSED", "The room is full");
+            }
+            room.kickedConnectionIds.remove(session.connectionId());
+            room.kickedNames.remove(entry.normalizedName());
+            String previousId = room.kickedPlayerIds.remove(entry.normalizedName());
+            String assignedId = (previousId != null && !room.members.containsKey(previousId))
+                    ? previousId : UUID.randomUUID().toString();
+
+            Player player = new Player(assignedId, entry.request().playerName());
+            room.members.put(player.id(), new Member(player, session));
+            session.bindToRoom(code, player.id(), player.name());
+            joined = new Joined(code, player);
+
+            byte[] approvedFrame = encode(new ProtocolMessage(REJOIN_APPROVED, null, code, null, null,
+                    Map.of("playerId", player.id(), "playerName", player.name())));
+            if (approvedFrame != null) {
+                session.sendFrame(approvedFrame);
+            }
+            broadcastLobby(room);
+        }
+        for (var listener : joinListeners) {
+            try {
+                listener.accept(joined);
+            } catch (RuntimeException failure) {
+                LOG.log(System.Logger.Level.WARNING, "Post-join room update failed", failure);
+            }
+        }
+        return Optional.of(joined);
+    }
+
+    /** Denies a pending rejoin request and notifies the waiting player with REJOIN_DENIED. */
+    public Optional<PendingJoin> denyRejoin(String roomCode, String requestId) {
+        String code = normalizeCode(roomCode);
+        if (code == null || requestId == null || requestId.isBlank()) {
+            return Optional.empty();
+        }
+        synchronized (lock) {
+            Room room = rooms.get(code);
+            if (room == null) {
+                return Optional.empty();
+            }
+            PendingEntry entry = room.pendingJoins.remove(requestId);
+            if (entry == null) {
+                return Optional.empty();
+            }
+            byte[] deniedFrame = encode(new ProtocolMessage(REJOIN_DENIED, null, code, null, null,
+                    Map.of("message", "The host denied your request to rejoin.")));
+            if (deniedFrame != null && !entry.session().isClosed()) {
+                entry.session().sendFrame(deniedFrame);
+            }
+            return Optional.of(entry.request());
+        }
+    }
+
+    private void notifyLeft(Left left) {
+        for (var listener : leaveListeners) {
+            try {
+                listener.accept(left);
+            } catch (RuntimeException failure) {
+                LOG.log(System.Logger.Level.WARNING, "Post-leave room update failed", failure);
+            }
         }
     }
 
